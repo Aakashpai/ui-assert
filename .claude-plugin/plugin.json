@@ -1,0 +1,16 @@
+{
+  "name": "ui-assert",
+  "version": "0.1.0",
+  "description": "Render a page in a real browser and get a short verdict on design tokens, layout and accessibility, plus a skill that tells the agent when and how to check its UI work.",
+  "author": { "name": "Aakash Pai" },
+  "homepage": "https://github.com/Aakashpai/ui-assert#readme",
+  "repository": "https://github.com/Aakashpai/ui-assert",
+  "license": "MIT",
+  "keywords": ["ui", "design-tokens", "layout", "accessibility", "playwright", "mcp"],
+  "mcpServers": {
+    "ui-assert": {
+      "command": "npx",
+      "args": ["-y", "-p", "ui-assert", "ui-assert-mcp"]
+    }
+  }
+}

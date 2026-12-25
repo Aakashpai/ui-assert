@@ -1,0 +1,12 @@
+{
+  "name": "ui-assert",
+  "owner": { "name": "Aakash Pai" },
+  "description": "ui-assert: browser-rendered checks for design tokens, layout and accessibility, for coding agents.",
+  "plugins": [
+    {
+      "name": "ui-assert",
+      "source": "./",
+      "description": "Render a page in a real browser and get a short verdict on design tokens, layout and accessibility, plus a skill that tells the agent when and how to check its UI work."
+    }
+  ]
+}
