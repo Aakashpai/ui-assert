@@ -113,12 +113,11 @@ Run it again until it passes. If something remains, it should be either a known 
 
 ## Blind spots
 
-- It only checks what is in the DOM after load and one scroll through the page. Modals and other routes aren't checked until they are on the page, so use a URL or story that renders them, or set `wait`.
+- It only checks what is in the DOM after load and one scroll through the page and its scrolling containers. Content that hides again once scrolled away is not checked. Modals and other routes aren't checked until they are on the page, so use a URL or story that renders them, or set `wait`.
 - A token finding does not say which scheme it happened in. Run one scheme at a time to find out.
 - Runs emulate reduced motion, so animations behind `prefers-reduced-motion: no-preference` are not seen.
 - The tokens and layout checks don't see Shadow DOM or `adoptedStyleSheets`. axe does see Shadow DOM.
 - Cross-origin stylesheets without CORS can't be read. They show up as "sheets skipped" in the tokens line.
-- `color-mix()` and relative colour syntax are reported as hardcoded even when every argument is a `var()`. Treat those as false positives.
 - `themeAttr` is applied after load. If dark cells look exactly like light ones, the app probably reads its theme only once, at startup.
 
 ## Troubleshooting

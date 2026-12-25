@@ -4,7 +4,7 @@
 
 `ui-assert` opens a page you are already serving in a real browser, at three viewport sizes in light and dark, and prints a short text verdict on its design tokens, layout and accessibility. It exits 0, 1 or 2, so a script, a CI job or a coding agent can act on the result.
 
-<img src="https://raw.githubusercontent.com/Aakashpai/ui-assert/main/docs/demo.png" alt="ui-assert output for a page with an undefined token, hard-coded colours, horizontal overflow, a tiny tap target and a missing alt text" width="100%" />
+<img src="https://raw.githubusercontent.com/Aakashpai/ui-assert/main/docs/demo.png" alt="ui-assert output for a page with an undefined token, a hard-coded colour, horizontal overflow, a tiny tap target and a missing alt text" width="100%" />
 
 This is a run against [docs/demo/broken.html](docs/demo/broken.html), a small page in this repository:
 
@@ -178,9 +178,9 @@ Failing cells get a screenshot in `ui-assert-out/`. Screenshots from the run bef
 | `hardcoded <value>` | warning, or error with `--strict-tokens` | A literal colour (`#fff`, `rgb(...)`, `white`) where a `var()` was expected. |
 | `non-token custom property --x` | warning | A `var()` that does not start with `--token-prefix`. Only reported when the prefix is set. |
 
-The default properties are `color`, `background-color`, `border-color` and the four `border-*-color`s, `outline-color`, `fill`, `stroke`, `caret-color`, `text-decoration-color` and `accent-color`. A `var()` written in the `background`, `border`, `outline` or `text-decoration` shorthand is checked too.
+The default properties are `color`, `background-color`, `border-color` and the four `border-*-color`s, `outline-color`, `fill`, `stroke`, `caret-color`, `text-decoration-color` and `accent-color`. A `var()` written in the `background`, `border`, `outline` or `text-decoration` shorthand is checked too, and so is a literal colour written beside a `var()`, as in `border: var(--w) solid red`.
 
-**layout.** For each viewport and colour scheme: horizontal page overflow, text that overflows its box or is clipped without an ellipsis, content clipped vertically, elements that extend past the viewport edge, and interactive targets smaller than 24x24 CSS pixels (WCAG 2.2, 2.5.8). The page is scrolled through once after load so content that appears on scroll is checked, and runs emulate `prefers-reduced-motion: reduce` so an intro animation is not caught half way.
+**layout.** For each viewport and colour scheme: horizontal page overflow, text that overflows its box or is clipped without an ellipsis, content clipped vertically, elements that extend past the viewport edge, and interactive targets smaller than 24x24 CSS pixels (WCAG 2.2, 2.5.8). Where `overflow-x` on `html` or `body` hides what extends past the edge, it is an error when text or controls are cut off and a warning otherwise. Content that sits wholly off the left or top edge is a warning, unless it is a link or control such as a skip link, or is hidden with `aria-hidden` or `inert`. The page and each container that scrolls inside it are scrolled through once after load so content that appears on scroll is checked, and runs emulate `prefers-reduced-motion: reduce` so an intro animation is not caught half way.
 
 **a11y.** axe-core through `@axe-core/playwright`, once per viewport and scheme, because contrast changes between light and dark. Critical and serious impacts are errors, moderate and minor are warnings. When axe cannot measure contrast, for example over a gradient or an image, the line says on how many elements.
 
@@ -192,7 +192,7 @@ A finding that repeats is printed once with the viewports and schemes it happene
 ui-assert <url> [options]
 ui-assert install [browser]   download the browser this version needs (default chromium)
 
-  --scope <selector>        restrict tokens + layout checks to a subtree (default: body)
+  --scope <selector>        restrict every check to a subtree (default: body)
   --viewports <list>        default 375x812,768x1024,1280x800
   --schemes <list>          light, dark, no-preference (default light,dark)
   --theme-attr <name>       also set this attribute on <html> to the scheme name
@@ -261,7 +261,7 @@ Keys are the option names in camelCase. An unknown key or a value of the wrong t
 These are off unless asked for and may change in any release.
 
 - **Several URLs in one run**: `ui-assert <url> <url> ...`, or `urls` in the config file. One block per page, then one verdict and one exit code for all. With `--json` the output is `{ "passed": ..., "reports": [...] }`.
-- **Baseline**: `--baseline <file> --update-baseline` writes the findings of this run to a file. After that, `--baseline <file>` leaves those findings out of the counts and the verdict, so only new ones fail the run. A baseline file that is missing is exit code 2.
+- **Baseline**: `--baseline <file> --update-baseline` writes the findings of this run to a file. After that, `--baseline <file>` leaves those findings out of the counts and the verdict, so only new ones fail the run. A layout finding is known for the viewport it was written at and for that many elements with the same path; at another viewport, or on one more element, it is new. A baseline file that is missing or that this version did not write is exit code 2.
 - **Sizes written as numbers**: `--beta-token-kinds space,radius,type` also reports padding, margin, gap, border-radius, font-size, line-height and letter-spacing written as numbers and not as tokens. These are always warnings.
 - **Outlined screenshots**: `--beta-annotate` scrolls each failing-cell screenshot to the first failing element and outlines the elements with a layout error. In the MCP tool, `screenshots: true` also returns up to two of them as images.
 
@@ -270,14 +270,15 @@ These are off unless asked for and may change in any release.
 - Shadow DOM: stylesheets and elements inside shadow roots are not inspected by the tokens and layout checks. axe does look inside them.
 - Cross-origin stylesheets cannot be read without CORS headers. They are counted and reported as skipped.
 - Styles that only exist in `adoptedStyleSheets` are missed.
-- `color-mix()` and relative colour syntax are reported as hardcoded even when every argument is a `var()`.
+- A literal colour that is the fallback of a `var()`, as in `var(--x, #fff)`, is not reported as hardcoded.
+- A variable set by a `:hover`, `::before` or similar rule counts as defined for every element that rule can apply to and for everything inside it, in any state.
 - SVG colours set as attributes (`fill="#f00"`) are not seen, only those set in CSS or a `style` attribute. Gradients and `box-shadow` colours are not looked at unless you add those properties with `--props`.
 - A token finding does not say which scheme it happened in.
 - The undefined-token check reads computed styles off elements that are in the DOM. A token used only by a modal or another route is not checked until that is on the page. Drive the page there first, or use `--wait`.
-- Rules inside media and container queries are inspected whether or not the query matches. A rule whose selector could not be matched against the page is counted in the tokens line as not checked.
+- Rules inside media and container queries are inspected whether or not the query matches, except that an undefined token inside a media query is only reported at a viewport and scheme where the query matches. A rule whose selector could not be matched against the page is counted in the tokens line as not checked.
 - `--theme-attr` sets the attribute after load, so an app that reads its theme once at startup may not react.
-- The target-size check exempts targets inside a sentence and unstyled native checkboxes and radios. It does not implement the spacing exception from WCAG 2.5.8.
-- The scroll pass stops after 100 screens. The layout check looks at the first 5000 elements in scope and reports at most 25 findings per kind per viewport and scheme. The tokens check stops at 50 per kind. Each of these says so in the output when it is reached.
+- The target-size check exempts links beside text, other targets inside a sentence when they are at least 24 pixels wide, and unstyled native checkboxes and radios. It does not implement the spacing exception from WCAG 2.5.8.
+- The scroll pass stops after 100 screens and covers the first 20 containers that scroll. Content that hides again once it is scrolled away is not checked. The layout check looks at the first 5000 elements in scope and reports at most 25 findings per kind per viewport and scheme. The tokens check stops at 50 per kind. Each of these says so in the output when it is reached.
 - It reports whether the page is broken, not whether the design is good.
 
 ## Programmatic use
