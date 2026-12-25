@@ -55,12 +55,29 @@ export type Report = {
     findings: TokenFinding[];
     skippedSheets: number;
     inspectedRules: number;
+    /** Rules left out because their selector could not be matched against the page. */
+    unmatchedRules: number;
     truncated: TokenFindingKind[];
   };
   layout?: {
-    cells: (Cell & { findings: LayoutFinding[]; screenshot?: string })[];
+    cells: (Cell & {
+      findings: LayoutFinding[];
+      /** Visible elements that were checked. */
+      elements: number;
+      /** Kinds cut off at 25 findings in this cell. */
+      truncated: LayoutFindingKind[];
+      /** Elements past the first 5000, which were not looked at. */
+      unscanned: number;
+      screenshot?: string;
+    })[];
   };
-  a11y?: { cells: (Cell & { violations: A11yViolation[] })[] };
+  a11y?: {
+    cells: (Cell & {
+      violations: A11yViolation[];
+      /** Elements whose contrast axe could not measure. */
+      contrastUnchecked: number;
+    })[];
+  };
   summary: { errors: number; warnings: number; passed: boolean; failOn: FailOn };
 };
 

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>edge fixture</title>
+<style>
+  html, body { overflow-x: hidden; }
+  .blob { width: 3000px; height: 40px; }
+  .tiny { width: 10px; height: 10px; padding: 0; border: 0; display: block; }
+</style>
+</head>
+<body>
+  <main>
+    <h1>ui-assert edge fixture</h1>
+    <div class="blob"></div>
+    <div id="many"></div>
+  </main>
+  <script>
+    const many = document.getElementById("many");
+    for (let i = 0; i < 30; i++) {
+      const b = document.createElement("button");
+      b.className = "tiny";
+      b.id = "t" + i;
+      b.setAttribute("aria-label", "Tiny " + i);
+      many.append(b);
+    }
+    for (let i = 0; i < 5100; i++) many.append(document.createElement("i"));
+  </script>
+</body>
+</html>

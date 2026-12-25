@@ -47,3 +47,43 @@ body {
   background-color: var(--color-accent-bg);
   color: var(--color-accent-text);
 }
+
+/* the usual visually-hidden helper and skip link */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}
+
+.skip {
+  position: absolute;
+  left: -9999px;
+}
+
+.check {
+  display: inline-block;
+  min-width: 44px;
+  min-height: 44px;
+}
+
+/* axe cannot read a contrast ratio off a gradient */
+.banner {
+  padding: var(--space-md);
+  background-image: linear-gradient(var(--color-surface), var(--color-bg));
+}
+
+/* an intro animation's first frame; runs are made with reduced motion */
+@media (prefers-reduced-motion: no-preference) {
+  .typing {
+    display: inline-block;
+    width: 2ch;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+}

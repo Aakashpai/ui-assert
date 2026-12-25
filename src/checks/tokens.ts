@@ -14,6 +14,7 @@ export type TokensResult = {
   findings: TokenFinding[];
   skippedSheets: number;
   inspectedRules: number;
+  unmatchedRules: number;
   truncated: TokenFindingKind[];
 };
 
@@ -36,6 +37,7 @@ export function mergeTokens(a: TokensResult, b: TokensResult): TokensResult {
     findings,
     skippedSheets: Math.max(a.skippedSheets, b.skippedSheets),
     inspectedRules: Math.max(a.inspectedRules, b.inspectedRules),
+    unmatchedRules: Math.max(a.unmatchedRules, b.unmatchedRules),
     truncated: [...new Set([...a.truncated, ...b.truncated])],
   };
 }
@@ -55,16 +57,28 @@ function collect(o: TokensOptions): TokensResult {
   // Fully transparent is the absence of a colour (what `transparent` compiles to), not a value a token should own.
   const CLEAR = /^(rgba?\(\s*0[\s,]+0[\s,]+0\s*[,/]\s*0(\.0+)?%?\s*\)|#0{4}(0{4})?)$/;
 
-  const scopeEl = (document.querySelector(o.scope) as HTMLElement | null) ?? document.body;
+  // A var() inside a shorthand leaves the longhand empty in the CSSOM, so the
+  // shorthand is read instead when that happens.
+  const SHORTHANDS: Record<string, string[]> = {
+    "background-color": ["background"],
+    "border-color": ["border"],
+    "border-top-color": ["border-top", "border"],
+    "border-right-color": ["border-right", "border"],
+    "border-bottom-color": ["border-bottom", "border"],
+    "border-left-color": ["border-left", "border"],
+    "outline-color": ["outline"],
+    "text-decoration-color": ["text-decoration"],
+  };
+  const SIDE = /^border-(top|right|bottom|left)-color$/;
+
+  // run() has already checked that the scope matches and the ignore selectors parse.
+  const scopeEl = document.querySelector(o.scope) as HTMLElement;
+  // The default scope means the whole page, so rules on html and :root count too.
+  const roots: Element[] =
+    scopeEl === document.body ? [document.documentElement, scopeEl] : [scopeEl];
 
   const ignored: Element[] = [];
-  for (const sel of o.ignore) {
-    try {
-      scopeEl.querySelectorAll(sel).forEach((e) => ignored.push(e));
-    } catch {
-      /* invalid ignore selector */
-    }
-  }
+  for (const sel of o.ignore) scopeEl.querySelectorAll(sel).forEach((e) => ignored.push(e));
   const isIgnored = (el: Element) => ignored.some((i) => i === el || i.contains(el));
 
   function elementPath(el: Element): string {
@@ -82,7 +96,7 @@ function collect(o: TokensOptions): TokensResult {
       parts.unshift(s);
       cur = cur.parentElement;
     }
-    const path = parts.join(" > ");
+    const path = parts.join(" > ") || "html";
     return path.length > 120 ? `…${path.slice(-119)}` : path;
   }
 
@@ -90,25 +104,59 @@ function collect(o: TokensOptions): TokensResult {
   // selector to find the elements the rule applies to, and report the original.
   function matchable(sel: string): string {
     return sel
-      .split(",")
-      .map((s) =>
-        s
-          .replace(/::[a-z-]+(\([^)]*\))?/gi, "")
-          .replace(/:(hover|active|focus|focus-visible|focus-within|visited|link|target|checked|disabled|enabled|indeterminate|placeholder-shown|autofill|user-invalid|user-valid)\b/gi, "")
-          .trim(),
+      .replace(/::[a-z-]+(\([^)]*\))?/gi, "")
+      .replace(
+        /:(hover|active|focus|focus-visible|focus-within|visited|link|target|checked|disabled|enabled|indeterminate|placeholder-shown|autofill|user-invalid|user-valid)(?![\w-])/gi,
+        (state: string, _name: string, at: number, all: string) => {
+          // A state that is a whole argument of :is()/:has()/:not() can't just
+          // go, the empty argument would not parse; "any element" stands in.
+          const before = all.slice(0, at);
+          const nested = before.split("(").length > before.split(")").length;
+          const whole = /[(,]\s*$/.test(before) && /^\s*[),]/.test(all.slice(at + state.length));
+          return nested && whole ? "*" : "";
+        },
       )
+      // :not(:hover) is every element at rest, :not(*) would be none of them.
+      .replace(/:not\(\s*\*(\s*,\s*\*)*\s*\)/gi, "")
+      .split(",")
+      .map((s) => s.trim())
       .filter(Boolean)
       .join(", ");
   }
+
+  let unmatchedRules = 0;
 
   function match(sel: string): Element[] {
     const m = matchable(sel);
     if (!m) return [];
     try {
-      return Array.from(scopeEl.querySelectorAll(m)).filter((e) => !isIgnored(e));
+      return [
+        ...roots.filter((e) => e.matches(m)),
+        ...Array.from(scopeEl.querySelectorAll(m)),
+      ].filter((e) => !isIgnored(e));
     } catch {
+      unmatchedRules++;
       return [];
     }
+  }
+
+  // What a property is set to in one rule or style attribute, and under which
+  // name it was written. Empty when there is nothing to check.
+  function read(style: CSSStyleDeclaration, prop: string): { value: string; prop: string } {
+    const value = style.getPropertyValue(prop).trim();
+    if (value) {
+      // border: 1px solid red sets border-color and all four sides; one finding is enough.
+      const dup =
+        SIDE.test(prop) &&
+        o.props.includes("border-color") &&
+        style.getPropertyValue("border-color").trim() === value;
+      return { value: dup ? "" : value, prop };
+    }
+    for (const short of SHORTHANDS[prop] ?? []) {
+      const v = style.getPropertyValue(short).trim();
+      if (v.includes("var(")) return { value: v, prop: short };
+    }
+    return { value: "", prop };
   }
 
   function varRefs(value: string): { name: string; fallback: boolean }[] {
@@ -134,7 +182,8 @@ function collect(o: TokensOptions): TokensResult {
   }
 
   function isLiteral(value: string): boolean {
-    const v = value.trim().toLowerCase();
+    // url(#fade) is a reference to a gradient or pattern, not a colour.
+    const v = value.replace(/url\([^)]*\)/gi, "").trim().toLowerCase();
     if (!v || KEYWORDS.has(v) || CLEAR.test(v)) return false;
     if (HEX.test(v) || FUNCS.test(v)) return true;
     return v.split(/[\s,()/]+/).some((w) => NAMED.has(w));
@@ -157,8 +206,13 @@ function collect(o: TokensOptions): TokensResult {
     findings.push(f);
   }
 
-  function reportVars(value: string, prop: string, selector: string, els: Element[]) {
+  function reportVars(
+    value: string, prop: string, selector: string, els: Element[], style: CSSStyleDeclaration,
+  ) {
     for (const ref of varRefs(value)) {
+      // Set in this same rule, so defined wherever the rule applies. Reading it
+      // off the element would miss a ::before or :hover rule's own variable.
+      if (style.getPropertyValue(ref.name).trim() !== "") continue;
       if (o.tokenPrefix && !ref.name.startsWith(o.tokenPrefix)) {
         add({
           kind: "non-token-var", severity: "warning", property: prop, value,
@@ -203,12 +257,12 @@ function collect(o: TokensOptions): TokensResult {
       if (!style || typeof selectorText !== "string") continue;
       inspectedRules++;
       let els: Element[] | null = null;
-      for (const prop of o.props) {
-        const value = style.getPropertyValue(prop).trim();
+      for (const name of o.props) {
+        const { value, prop } = read(style, name);
         if (!value) continue;
         if (els === null) els = match(selectorText);
         if (!els.length) break;
-        if (value.includes("var(")) reportVars(value, prop, selectorText, els);
+        if (value.includes("var(")) reportVars(value, prop, selectorText, els, style);
         else if (isLiteral(value)) {
           add({
             kind: "hardcoded",
@@ -237,11 +291,11 @@ function collect(o: TokensOptions): TokensResult {
   );
   for (const el of inScope) {
     const style = (el as HTMLElement).style;
-    for (const prop of o.props) {
-      const value = style.getPropertyValue(prop).trim();
+    for (const name of o.props) {
+      const { value, prop } = read(style, name);
       if (!value) continue;
       const selector = `${elementPath(el)} [style]`;
-      if (value.includes("var(")) reportVars(value, prop, selector, [el]);
+      if (value.includes("var(")) reportVars(value, prop, selector, [el], style);
       else if (isLiteral(value)) {
         add({
           kind: "hardcoded",
@@ -252,6 +306,6 @@ function collect(o: TokensOptions): TokensResult {
     }
   }
 
-  return { findings, skippedSheets, inspectedRules, truncated: Array.from(truncated) };
+  return { findings, skippedSheets, inspectedRules, unmatchedRules, truncated: Array.from(truncated) };
 }
 

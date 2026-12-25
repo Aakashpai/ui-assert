@@ -61,3 +61,61 @@ body {
   color: #bbbbbb;
   background-color: #ffffff;
 }
+
+/* var() written in a shorthand: the longhand reads back empty */
+.short-bg {
+  background: var(--short-bg-missing);
+}
+
+.short-border {
+  border-top: 1px solid var(--short-border-missing);
+}
+
+/* one declaration, one finding: not border-color plus the four sides */
+.boxed {
+  border: 1px solid #00ff00;
+}
+
+/* a rule that sets the variable it uses is not an undefined token */
+.own::before {
+  --own-pc: #333333;
+  content: "y";
+  color: var(--own-pc);
+}
+
+.own:hover {
+  --own-hc: #333333;
+  color: var(--own-hc);
+}
+
+.nh:not(:hover) {
+  color: #aa00aa;
+}
+
+.nh:focus-visible {
+  outline-color: #bb00bb;
+}
+
+/* stripping the state leaves "> .own", which no element can be matched against */
+:focus-within > .own {
+  color: #010101;
+}
+
+/* a reference to a gradient, not a hex colour */
+.own {
+  fill: url(#fade);
+}
+
+html {
+  caret-color: #123456;
+}
+
+/* shown only once scrolled into view */
+.late {
+  margin-top: 3000px;
+  opacity: 0;
+}
+
+.late.in {
+  opacity: 1;
+}

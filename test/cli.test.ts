@@ -27,11 +27,11 @@ afterAll(async () => {
 
 async function cli(args: string[]) {
   try {
-    const { stdout } = await run("node", [CLI, ...args, "--out", OUT]);
-    return { code: 0, stdout };
+    const { stdout, stderr } = await run("node", [CLI, ...args, "--out", OUT]);
+    return { code: 0, stdout, stderr };
   } catch (err) {
-    const e = err as { code?: number; stdout?: string };
-    return { code: e.code ?? 1, stdout: e.stdout ?? "" };
+    const e = err as { code?: number; stdout?: string; stderr?: string };
+    return { code: e.code ?? 1, stdout: e.stdout ?? "", stderr: e.stderr ?? "" };
   }
 }
 
@@ -80,6 +80,12 @@ describe("cli", () => {
   it("fails clearly when an explicit config file is missing", async () => {
     const { code } = await cli([`${origin}/good.html`, "--config", "/nonexistent/ui-assert.json"]);
     expect(code).toBe(2);
+  });
+
+  it("exits 2 with one line when --scope matches nothing", async () => {
+    const { code, stderr } = await cli([`${origin}/good.html`, "--scope", ".nope", "--viewports", "375x812"]);
+    expect(code).toBe(2);
+    expect(stderr.trim()).toBe(`scope ".nope" matched nothing on ${origin}/good.html`);
   });
 
   it("prints usage for --help", async () => {

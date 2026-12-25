@@ -20,13 +20,26 @@
 
     <div class="nowrap">Supercalifragilisticexpialidociousantidisestablishmentarianism</div>
 
-    <div class="offscreen">off</div>
+    <div class="offscreen">off <span>child</span></div>
+
+    <p style="background: var(--inline-missing)">Inline shorthand with an undefined token.</p>
+
+    <div class="short-bg">Shorthand background.</div>
+    <div class="short-border boxed">Shorthand borders.</div>
+    <p class="own nh">Sets its own variables.</p>
 
     <button class="icon-btn" aria-label="Close">x</button>
 
     <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="40" height="40">
 
     <p class="muted">Low contrast text that axe should flag for colour contrast.</p>
+
+    <div class="late"><button class="icon-btn late-btn" aria-label="Late">x</button></div>
   </main>
+  <script>
+    new IntersectionObserver((entries) => {
+      for (const e of entries) if (e.isIntersecting) e.target.classList.add("in");
+    }).observe(document.querySelector(".late"));
+  </script>
 </body>
 </html>

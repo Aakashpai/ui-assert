@@ -1,17 +1,28 @@
 import type { Page } from "playwright";
-import type { LayoutFinding } from "../types.js";
+import type { LayoutFinding, LayoutFindingKind } from "../types.js";
 
 export type LayoutOptions = { scope: string; ignore: string[] };
 
 const TARGETS =
   'a[href], button, input:not([type=hidden]), select, textarea, [role=button], [role=link], [role=menuitem], [role=tab], [role=checkbox], [role=radio], [role=switch], [tabindex]:not([tabindex="-1"])';
 
-export async function checkLayout(page: Page, opts: LayoutOptions): Promise<LayoutFinding[]> {
+export type LayoutResult = {
+  findings: LayoutFinding[];
+  /** Visible elements that were checked. */
+  elements: number;
+  /** Kinds that hit the 25-per-kind cap. */
+  truncated: LayoutFindingKind[];
+  /** Elements past the first 5000, which were not looked at. */
+  unscanned: number;
+};
+
+export async function checkLayout(page: Page, opts: LayoutOptions): Promise<LayoutResult> {
   return page.evaluate(collect, { ...opts, targets: TARGETS });
 }
 
-function collect(o: LayoutOptions & { targets: string }): LayoutFinding[] {
+function collect(o: LayoutOptions & { targets: string }): LayoutResult {
   const findings: LayoutFinding[] = [];
+  const truncated = new Set<LayoutFindingKind>();
   const counts: Record<string, number> = {};
   const seen = new Set<string>();
 
@@ -19,7 +30,10 @@ function collect(o: LayoutOptions & { targets: string }): LayoutFinding[] {
     const k = `${f.kind}|${f.sample}`;
     if (seen.has(k)) return;
     counts[f.kind] = (counts[f.kind] ?? 0) + 1;
-    if (counts[f.kind]! > 25) return;
+    if (counts[f.kind]! > 25) {
+      truncated.add(f.kind);
+      return;
+    }
     seen.add(k);
     findings.push(f);
   }
@@ -45,7 +59,8 @@ function collect(o: LayoutOptions & { targets: string }): LayoutFinding[] {
     return path.length > 120 ? `…${path.slice(-119)}` : path;
   }
 
-  const scopeEl = (document.querySelector(o.scope) as HTMLElement | null) ?? document.body;
+  // run() has already checked that the scope matches and the ignore selectors parse.
+  const scopeEl = document.querySelector(o.scope) as HTMLElement;
   const vw = window.innerWidth;
 
   const overflow = (document.scrollingElement?.scrollWidth ?? 0) - vw;
@@ -58,13 +73,7 @@ function collect(o: LayoutOptions & { targets: string }): LayoutFinding[] {
   }
 
   const ignored: Element[] = [];
-  for (const sel of o.ignore) {
-    try {
-      scopeEl.querySelectorAll(sel).forEach((e) => ignored.push(e));
-    } catch {
-      /* invalid ignore selector */
-    }
-  }
+  for (const sel of o.ignore) scopeEl.querySelectorAll(sel).forEach((e) => ignored.push(e));
   const isIgnored = (el: Element) => ignored.some((i) => i === el || i.contains(el));
 
   const hasText = (el: Element) =>
@@ -93,7 +102,16 @@ function collect(o: LayoutOptions & { targets: string }): LayoutFinding[] {
     return cs.visibility !== "hidden" && cs.display !== "none" && cs.opacity !== "0";
   };
 
-  const all = Array.from(scopeEl.querySelectorAll("*")).slice(0, 5000);
+  // overflow-x on html or body hides what pokes out sideways, so the page does
+  // not scroll to it. Still worth a look, but it is not a broken layout.
+  const pageClips = [document.documentElement, document.body].some(
+    (e) => getComputedStyle(e).overflowX !== "visible",
+  );
+  const offscreen: Element[] = [];
+  let elements = 0;
+
+  const everything = scopeEl.querySelectorAll("*");
+  const all = Array.from(everything).slice(0, 5000);
   for (const el of all) {
     const tag = el.tagName.toLowerCase();
     if (tag === "script" || tag === "style" || tag === "html" || tag === "body") continue;
@@ -102,6 +120,11 @@ function collect(o: LayoutOptions & { targets: string }): LayoutFinding[] {
     if (rect.width === 0 || rect.height === 0) continue;
     const cs = getComputedStyle(el);
     if (!visible(el, cs)) continue;
+    // Visually hidden on purpose: a 1px clipped box (.sr-only), or parked off
+    // the left or top edge where the page cannot scroll (skip links, closed drawers).
+    if (rect.width <= 1 && rect.height <= 1 && (cs.overflowX !== "visible" || cs.clipPath !== "none")) continue;
+    if (rect.right <= 0 || rect.bottom + window.scrollY <= 0) continue;
+    elements++;
 
     const path = elementPath(el);
     const text = hasText(el);
@@ -134,21 +157,34 @@ function collect(o: LayoutOptions & { targets: string }): LayoutFinding[] {
       }
     }
 
-    if ((rect.right > vw + 1 || rect.left < -1) && !clippedByAncestor(el)) {
+    // One line for the outermost element; its children poke out for the same reason.
+    if (
+      (rect.right > vw + 1 || rect.left < -1) &&
+      !clippedByAncestor(el) &&
+      !offscreen.some((p) => p.contains(el))
+    ) {
+      offscreen.push(el);
       const over = Math.round(Math.max(rect.right - vw, -rect.left));
       add({
-        kind: "offscreen", severity: "error",
-        message: `extends past viewport by ${over}px`,
+        kind: "offscreen", severity: pageClips ? "warning" : "error",
+        message: `extends past viewport by ${over}px${pageClips ? ", hidden by page overflow-x" : ""}`,
         sample: path,
       });
     }
 
     if (el.matches(o.targets) && (rect.width < 24 || rect.height < 24)) {
-      // WCAG 2.5.8 inline exception: a link inside a sentence is sized by its text.
-      const inlineLink =
-        tag === "a" && cs.display.startsWith("inline") &&
-        (el.parentElement?.textContent ?? "").trim() !== (el.textContent ?? "").trim();
-      if (!inlineLink) {
+      // WCAG 2.5.8 inline exception: a target inside a sentence is sized by its text.
+      // A link also counts when it only sits beside other text, as it always has here.
+      const parent = el.parentElement;
+      const inline =
+        cs.display.startsWith("inline") &&
+        !!parent &&
+        (hasText(parent) ||
+          (tag === "a" && (parent.textContent ?? "").trim() !== (el.textContent ?? "").trim()));
+      // WCAG 2.5.8 user-agent exception: a checkbox or radio the page has not restyled.
+      const type = el.getAttribute("type");
+      const native = tag === "input" && (type === "checkbox" || type === "radio") && cs.appearance === "auto";
+      if (!inline && !native) {
         add({
           kind: "target-size", severity: "warning",
           message: `target ${Math.round(rect.width)}x${Math.round(rect.height)} smaller than 24x24`,
@@ -158,5 +194,10 @@ function collect(o: LayoutOptions & { targets: string }): LayoutFinding[] {
     }
   }
 
-  return findings;
+  return {
+    findings,
+    elements,
+    truncated: Array.from(truncated),
+    unscanned: everything.length - all.length,
+  };
 }

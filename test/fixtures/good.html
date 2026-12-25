@@ -7,11 +7,17 @@
 <link rel="stylesheet" href="/good.css">
 </head>
 <body>
-  <main>
+  <a class="skip" href="#main">Skip to content</a>
+  <main id="main">
     <h1 class="title">ui-assert good fixture</h1>
     <div class="card">Everything here resolves through defined tokens.</div>
     <p class="body">Readable text at a comfortable contrast ratio.</p>
     <button class="btn">Confirm</button>
+    <p>Read the <button type="button">terms</button> before you confirm. <span class="sr-only">This sentence is for screen readers only.</span></p>
+    <label class="check"><input class="sr-only" type="checkbox"> Styled checkbox</label>
+    <label class="check"><input type="checkbox"> Native checkbox</label>
+    <div class="banner">Text over a gradient.</div>
+    <p><span class="typing">Typed out one letter at a time.</span></p>
     <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="40" height="40" alt="A single transparent pixel.">
   </main>
 </body>

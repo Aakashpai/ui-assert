@@ -37,7 +37,8 @@ export async function run(options: RunOptions): Promise<Report> {
   const startedAt = new Date();
   const t0 = Date.now();
   const browser = await playwright[o.browser].launch();
-  const context = await browser.newContext();
+  // Reduced motion from the first paint, so intro animations are not caught half way.
+  const context = await browser.newContext({ reducedMotion: "reduce" });
   const page = await context.newPage();
 
   const report: Report = {
@@ -60,6 +61,10 @@ export async function run(options: RunOptions): Promise<Report> {
       throw new Error(`${o.url} responded ${res.status()} ${res.statusText()}`.trim());
     }
     await settle(page, o.wait);
+
+    const problem = await page.evaluate(selectorProblem, o);
+    if (problem) throw new Error(`${problem} on ${o.url}`);
+    await scrollThrough(page);
 
     let tokens: TokensResult | undefined;
     const layoutCells: NonNullable<Report["layout"]>["cells"] = [];
@@ -86,9 +91,10 @@ export async function run(options: RunOptions): Promise<Report> {
         }
 
         if (o.layout) {
-          const findings = await checkLayout(page, o);
-          const cell: (typeof layoutCells)[number] = { viewport, scheme, findings };
-          if (findings.some((f) => f.severity === "error")) {
+          const cell: (typeof layoutCells)[number] = {
+            viewport, scheme, ...(await checkLayout(page, o)),
+          };
+          if (cell.findings.some((f) => f.severity === "error")) {
             if (!outMade) {
               await mkdir(o.out, { recursive: true });
               outMade = true;
@@ -100,7 +106,7 @@ export async function run(options: RunOptions): Promise<Report> {
         }
 
         if (o.a11y) {
-          a11yCells.push({ viewport, scheme, violations: await checkA11y(page, o) });
+          a11yCells.push({ viewport, scheme, ...(await checkA11y(page, o)) });
         }
       }
     }
@@ -148,6 +154,40 @@ export function explain(err: unknown): string {
   return /executable doesn't exist|browserType\.launch/i.test(message)
     ? `${message}\n\nThe browser is missing. Install it with: npx playwright install chromium`
     : message;
+}
+
+// Runs in the page. A scope that matches nothing would otherwise check nothing
+// and pass; a selector that does not parse would fail deep inside a check.
+function selectorProblem(o: { scope: string; ignore: string[] }): string | null {
+  try {
+    if (!document.querySelector(o.scope)) return `scope "${o.scope}" matched nothing`;
+  } catch {
+    return `scope "${o.scope}" is not a valid CSS selector`;
+  }
+  for (const sel of o.ignore) {
+    try {
+      document.querySelector(sel);
+    } catch {
+      return `ignore "${sel}" is not a valid CSS selector`;
+    }
+  }
+  return null;
+}
+
+// Content that fades in as it scrolls into view is invisible until then, and
+// invisible elements are not checked. One pass down the page, then back to the top.
+async function scrollThrough(page: Page) {
+  await page.evaluate(async () => {
+    const frame = () => new Promise((r) => requestAnimationFrame(r));
+    // ponytail: stops after 100 screens, so an endless feed is only checked that far down.
+    for (let y = 0, i = 0; y < document.documentElement.scrollHeight && i < 100; y += window.innerHeight, i++) {
+      window.scrollTo({ top: y, behavior: "instant" });
+      await frame();
+      await frame();
+    }
+    window.scrollTo({ top: 0, behavior: "instant" });
+    await frame();
+  });
 }
 
 async function settle(page: Page, wait: string) {

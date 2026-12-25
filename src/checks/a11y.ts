@@ -5,13 +5,21 @@ import type { A11yViolation } from "../types.js";
 
 export type A11yOptions = { scope: string; ignore: string[] };
 
-export async function checkA11y(page: Page, opts: A11yOptions): Promise<A11yViolation[]> {
+export type A11yResult = {
+  violations: A11yViolation[];
+  /** Elements whose contrast axe could not measure, e.g. text over a gradient or an image. */
+  contrastUnchecked: number;
+};
+
+export async function checkA11y(page: Page, opts: A11yOptions): Promise<A11yResult> {
   let builder = new AxeBuilder({ page });
   if (opts.scope && opts.scope !== "body") builder = builder.include(opts.scope);
   for (const sel of opts.ignore) builder = builder.exclude(sel);
 
-  const { violations } = await builder.analyze();
-  return violations.map((v: Result) => ({
+  const { violations, incomplete } = await builder.analyze();
+  const contrastUnchecked =
+    incomplete.find((r: Result) => r.id === "color-contrast")?.nodes.length ?? 0;
+  const found: A11yViolation[] = violations.map((v: Result) => ({
     id: v.id,
     impact: v.impact ?? "minor",
     severity: v.impact === "critical" || v.impact === "serious" ? "error" : "warning",
@@ -20,4 +28,5 @@ export async function checkA11y(page: Page, opts: A11yOptions): Promise<A11yViol
     help: v.help,
     helpUrl: v.helpUrl,
   }));
+  return { violations: found, contrastUnchecked };
 }

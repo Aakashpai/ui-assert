@@ -28,14 +28,17 @@ function tally(severities: Severity[]): string {
 }
 
 function tokensSection(tokens: NonNullable<Report["tokens"]>): string[] {
-  const stats = `(${tokens.inspectedRules} rules inspected, ${count(tokens.skippedSheets, "sheet")} skipped)`;
+  const unmatched = tokens.unmatchedRules
+    ? `, ${count(tokens.unmatchedRules, "rule")} not checked (selector not understood)`
+    : "";
+  const stats = `(${tokens.inspectedRules} rules inspected${unmatched}, ${count(tokens.skippedSheets, "sheet")} skipped)`;
   const head = `tokens    ${tally(tokens.findings.map((f) => f.severity))}   ${stats}`;
   if (!tokens.findings.length) return [head, ""];
 
   const lines = [head];
   for (const f of tokens.findings) {
     lines.push(
-      `  ${pad(f.severity, 8)} ${pad(describe(f), 36)} ${pad(f.property, 18)} ${pad(f.selector, 24)} ${count(f.elements, "element")}`.trimEnd(),
+      `  ${pad(f.severity, 8)} ${pad(describe(f), 36)} ${pad(f.property, 22)} ${pad(f.selector, 24)} ${count(f.elements, "element")}`.trimEnd(),
     );
   }
   for (const kind of tokens.truncated) lines.push(`  … more ${kind} findings truncated at 50`);
@@ -69,8 +72,16 @@ function layoutSection(layout: NonNullable<Report["layout"]>): string[] {
       merged.set(k, entry);
     }
   }
-  const head = `layout    ${tally([...merged.values()].map((m) => m.f.severity))}`;
-  if (!merged.size) return [head, ""];
+  // The count shows how much of the page was looked at: an empty app shell is a handful.
+  const elements = Math.max(0, ...layout.cells.map((c) => c.elements));
+  const head = `layout    ${tally([...merged.values()].map((m) => m.f.severity))}   (${count(elements, "element")} checked)`;
+  const notes: string[] = [];
+  for (const kind of new Set(layout.cells.flatMap((c) => c.truncated))) {
+    notes.push(`  … more ${kind} findings truncated at 25`);
+  }
+  const unscanned = Math.max(0, ...layout.cells.map((c) => c.unscanned));
+  if (unscanned) notes.push(`  … only the first 5000 elements were checked, ${unscanned} more were not`);
+  if (!merged.size) return [head, ...notes, ""];
 
   const lines = [head];
   for (const { cells, f, screenshot } of merged.values()) {
@@ -80,7 +91,7 @@ function layoutSection(layout: NonNullable<Report["layout"]>): string[] {
       `  ${pad(`[${where}]`, 30)} ${pad(f.severity, 8)} ${pad(f.message, 44)} ${f.sample}${shot}`.trimEnd(),
     );
   }
-  lines.push("");
+  lines.push(...notes, "");
   return lines;
 }
 
@@ -94,14 +105,17 @@ function a11ySection(a11y: NonNullable<Report["a11y"]>): string[] {
       merged.set(v.id, entry);
     }
   }
-  const head = `a11y      ${tally([...merged.values()].map((m) => m.v.severity))}`;
+  // Not a failure: axe cannot read a contrast ratio off a gradient or an image.
+  const unchecked = Math.max(0, ...a11y.cells.map((c) => c.contrastUnchecked));
+  const note = unchecked ? `   (contrast not measured on ${count(unchecked, "element")})` : "";
+  const head = `a11y      ${tally([...merged.values()].map((m) => m.v.severity))}${note}`;
   if (!merged.size) return [head, ""];
 
   const lines = [head];
   for (const { cells, v } of merged.values()) {
     const where = cells.length === a11y.cells.length ? "all cells" : cells.join(", ");
     lines.push(
-      `  ${pad(`[${where}]`, 30)} ${pad(v.impact, 9)} ${pad(v.id, 20)} ${count(v.count, "node")}  ${pad(v.sample, 20)} ${v.helpUrl}`.trimEnd(),
+      `  ${pad(`[${where}]`, 30)} ${pad(v.impact, 9)} ${pad(v.id, 20)} ${count(v.count, "node")}  ${pad(v.sample, 20)} ${v.help}  ${v.helpUrl}`.trimEnd(),
     );
   }
   lines.push("");
