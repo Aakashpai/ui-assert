@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Polling page</title>
+    <link rel="stylesheet" href="/good.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Polling</h1>
+      <p>This page asks the server for something every 200 ms, so its network never goes quiet.</p>
+    </main>
+    <script>
+      setInterval(() => fetch("/good.css?" + Date.now()), 200);
+    </script>
+  </body>
+</html>

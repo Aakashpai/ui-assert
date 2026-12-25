@@ -26,7 +26,7 @@ export async function checkA11y(page: Page, opts: A11yOptions): Promise<A11yResu
     count: v.nodes.length,
     sample: String(v.nodes[0]?.target?.[0] ?? ""),
     help: v.help,
-    helpUrl: v.helpUrl,
+    helpUrl: v.helpUrl.split("?")[0] ?? v.helpUrl,
   }));
   return { violations: found, contrastUnchecked };
 }

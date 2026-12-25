@@ -12,7 +12,14 @@ const TYPES: Record<string, string> = {
 
 export async function startServer(): Promise<{ origin: string; close: () => Promise<void> }> {
   const server: Server = createServer(async (req, res) => {
-    const name = (req.url ?? "/").split("?")[0]!.replace(/^\/+/, "") || "index.html";
+    let name = (req.url ?? "/").split("?")[0]!.replace(/^\/+/, "") || "index.html";
+    // /redir sends the browser elsewhere; /auth is good.html behind a cookie or a header.
+    if (name === "redir") return void res.writeHead(302, { location: "/good.html" }).end();
+    if (name === "auth") {
+      const allowed = req.headers.cookie?.includes("session=ok") || req.headers["x-test-auth"] === "yes";
+      if (!allowed) return void res.writeHead(401).end("sign in first");
+      name = "good.html";
+    }
     try {
       const body = await readFile(join(ROOT, name));
       res.writeHead(200, { "content-type": TYPES[extname(name)] ?? "application/octet-stream" });

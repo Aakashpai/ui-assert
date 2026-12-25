@@ -1,5 +1,6 @@
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readdir, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { join, resolve } from "node:path";
 import * as playwright from "playwright";
 import type { Page } from "playwright";
 import { checkA11y } from "./checks/a11y.js";
@@ -10,13 +11,18 @@ import {
   type Report, type RunOptions,
 } from "./types.js";
 
+export const VERSION = (
+  createRequire(import.meta.url)("../package.json") as { version: string }
+).version;
+
 export async function run(options: RunOptions): Promise<Report> {
   const o = {
     scope: "body",
     viewports: DEFAULT_VIEWPORTS,
     schemes: DEFAULT_SCHEMES,
     browser: "chromium" as const,
-    wait: "250",
+    wait: "250" as string | number,
+    waitUntil: "networkidle" as const,
     props: DEFAULT_PROPS,
     ignore: [] as string[],
     includeThirdParty: false,
@@ -32,16 +38,23 @@ export async function run(options: RunOptions): Promise<Report> {
     ) as RunOptions),
   };
 
+  o.viewports = [...new Set(o.viewports)];
+  o.schemes = [...new Set(o.schemes)];
   validate(o);
+  const out = resolve(o.out);
+  if (o.layout) await clearScreenshots(out);
 
   const startedAt = new Date();
   const t0 = Date.now();
-  const browser = await playwright[o.browser].launch();
-  // Reduced motion from the first paint, so intro animations are not caught half way.
-  const context = await browser.newContext({ reducedMotion: "reduce" });
-  const page = await context.newPage();
+  const browser = await playwright[o.browser].launch().catch((err: Error) => {
+    if (!/Executable doesn't exist/.test(err.message)) throw err;
+    throw new Error(
+      `the ${o.browser} browser is not installed. Install it with: npx ui-assert install ${o.browser}`,
+    );
+  });
 
   const report: Report = {
+    version: VERSION,
     url: o.url,
     browser: o.browser,
     startedAt: startedAt.toISOString(),
@@ -51,16 +64,47 @@ export async function run(options: RunOptions): Promise<Report> {
   };
 
   try {
-    // HMR websockets and polling keep a dev server's network busy forever, so
-    // networkidle may never fire; `load` is good enough to carry on with.
+    // Reduced motion from the first paint, so intro animations are not caught half way.
+    const context = await browser
+      .newContext({ reducedMotion: "reduce", storageState: o.storageState, extraHTTPHeaders: o.headers })
+      .catch((err: Error) => {
+        if (!/storage state/i.test(err.message)) throw err;
+        throw new Error(`could not read the storage state file ${o.storageState}`);
+      });
+    const page = await context.newPage();
+
     const res = await page
-      .goto(o.url, { waitUntil: "networkidle", timeout: 10_000 })
-      .catch(() => page.goto(o.url, { waitUntil: "load" }));
+      .goto(o.url, {
+        waitUntil: o.waitUntil === "domcontentloaded" ? "domcontentloaded" : "load",
+        timeout: o.timeout ?? 30_000,
+      })
+      .catch((err: Error) => {
+        const reason = firstLine(err);
+        if (/CONNECTION_REFUSED|Could not connect/i.test(reason)) {
+          throw new Error(`could not reach ${o.url}: nothing is listening there. Is the dev server running?`);
+        }
+        if (err.name === "TimeoutError") {
+          throw new Error(`${o.url} did not finish loading within ${o.timeout ?? 30_000} ms`);
+        }
+        if (/invalid url/i.test(reason)) {
+          throw new Error(`"${o.url}" is not a URL a browser can open; start it with http:// or https://`);
+        }
+        throw new Error(`could not load ${o.url}: ${reason}`);
+      });
     // goto resolves on 4xx/5xx too; a verdict on an error page would be meaningless.
     if (res && !res.ok()) {
       throw new Error(`${o.url} responded ${res.status()} ${res.statusText()}`.trim());
     }
-    await settle(page, o.wait);
+    // HMR websockets and polling keep a dev server's network busy forever, so
+    // networkidle may never come; the loaded page is good enough to carry on with.
+    if (o.waitUntil === "networkidle") {
+      await page.waitForLoadState("networkidle", { timeout: o.timeout ?? 10_000 }).catch(() => {});
+    }
+    await settle(page, o.wait, o.timeout ?? 10_000);
+
+    // A redirect to a login page would otherwise pass under the URL that was asked for.
+    if (page.url() !== o.url && page.url() !== URL.parse(o.url)?.href) report.finalUrl = page.url();
+    report.title = await page.title();
 
     const problem = await page.evaluate(selectorProblem, o);
     if (problem) throw new Error(`${problem} on ${o.url}`);
@@ -83,7 +127,7 @@ export async function run(options: RunOptions): Promise<Report> {
           );
         }
         await page.waitForTimeout(100);
-        await settle(page, o.wait);
+        await settle(page, o.wait, o.timeout ?? 10_000);
 
         if (o.tokens) {
           const cellTokens = await checkTokens(page, o);
@@ -96,10 +140,10 @@ export async function run(options: RunOptions): Promise<Report> {
           };
           if (cell.findings.some((f) => f.severity === "error")) {
             if (!outMade) {
-              await mkdir(o.out, { recursive: true });
+              await mkdir(out, { recursive: true });
               outMade = true;
             }
-            cell.screenshot = join(o.out, `${viewport}-${scheme}.png`);
+            cell.screenshot = join(out, `${viewport}-${scheme}.png`);
             await page.screenshot({ fullPage: false, path: cell.screenshot });
           }
           layoutCells.push(cell);
@@ -124,17 +168,41 @@ export async function run(options: RunOptions): Promise<Report> {
 }
 
 const SCHEMES = ["light", "dark", "no-preference"] as const;
-const BROWSERS = ["chromium", "firefox", "webkit"];
+export const BROWSERS = ["chromium", "firefox", "webkit"];
+const WAIT_UNTIL = ["load", "domcontentloaded", "networkidle"];
+const SHOT = /^\d+x\d+-(light|dark|no-preference)\.png$/;
+
+// Screenshots from an earlier run would read as this run's. Only files this
+// tool names are removed, so pointing --out at a folder with other images is safe.
+async function clearScreenshots(dir: string) {
+  const names = await readdir(dir).catch(() => [] as string[]);
+  await Promise.all(names.filter((n) => SHOT.test(n)).map((n) => rm(join(dir, n), { force: true })));
+}
 const FAIL_ON = ["error", "warning", "none"];
 
 // Options arrive untyped from flags, config files and MCP calls; reject bad ones
 // before launching a browser rather than failing deep inside Playwright.
-function validate(o: { viewports: string[]; schemes: string[]; browser: string; failOn: string }) {
+function validate(o: {
+  viewports: string[]; schemes: string[]; browser: string; failOn: string;
+  tokens: boolean; layout: boolean; a11y: boolean;
+  wait: string | number; waitUntil: string; timeout?: number;
+}) {
+  if (!o.tokens && !o.layout && !o.a11y) throw new Error("every check is turned off, nothing to run");
   if (!o.viewports.length) throw new Error("no viewports given");
   if (!o.schemes.length) throw new Error("no colour schemes given");
-  const viewport = o.viewports.find((v) => !/^\d+x\d+$/.test(v));
+  const viewport = o.viewports.find((v) => !/^[1-9]\d*x[1-9]\d*$/.test(v));
   if (viewport !== undefined) {
     throw new Error(`invalid viewport "${viewport}": expected WxH, e.g. 1280x800`);
+  }
+  if (!WAIT_UNTIL.includes(o.waitUntil)) {
+    throw new Error(`invalid waitUntil "${o.waitUntil}": expected ${WAIT_UNTIL.join(" | ")}`);
+  }
+  if (o.timeout !== undefined && !(o.timeout > 0)) {
+    throw new Error(`invalid timeout "${o.timeout}": expected a number of ms above 0`);
+  }
+  // The wait is repeated in every cell, so a large number is almost always a mistake.
+  if (Number(o.wait) < 0 || Number(o.wait) > MAX_WAIT) {
+    throw new Error(`invalid wait "${o.wait}": expected a selector or 0 to ${MAX_WAIT} ms`);
   }
   const scheme = o.schemes.find((s) => !(SCHEMES as readonly string[]).includes(s));
   if (scheme !== undefined) {
@@ -148,13 +216,18 @@ function validate(o: { viewports: string[]; schemes: string[]; browser: string; 
   }
 }
 
-/** Why a run couldn't happen, with the fix when the browser is missing. */
-export function explain(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
-  return /executable doesn't exist|browserType\.launch/i.test(message)
-    ? `${message}\n\nThe browser is missing. Install it with: npx playwright install chromium`
-    : message;
-}
+const MAX_WAIT = 60_000;
+
+// Playwright messages carry a call log and colour codes after the first line.
+const firstLine = (err: unknown) =>
+  (err instanceof Error ? err.message : String(err))
+    .replace(/\x1b\[[0-9;]*m/g, "")
+    .split("\n")[0]!
+    .replace(/^(page|frame|browserType|browser|browserContext|locator)\.\w+: /, "")
+    .trim();
+
+/** Why a run couldn't happen, as one plain line. */
+export const explain = (err: unknown): string => firstLine(err);
 
 // Runs in the page. A scope that matches nothing would otherwise check nothing
 // and pass; a selector that does not parse would fail deep inside a check.
@@ -190,10 +263,16 @@ async function scrollThrough(page: Page) {
   });
 }
 
-async function settle(page: Page, wait: string) {
+async function settle(page: Page, wait: string | number, timeout: number) {
   const ms = Number(wait);
-  if (Number.isFinite(ms)) await page.waitForTimeout(ms);
-  else await page.waitForSelector(wait, { timeout: 10_000 });
+  if (Number.isFinite(ms)) return void (await page.waitForTimeout(ms));
+  await page.waitForSelector(String(wait), { timeout }).catch((err: Error) => {
+    throw new Error(
+      err.name === "TimeoutError"
+        ? `wait selector "${wait}" did not appear within ${timeout} ms`
+        : `wait "${wait}" is not a selector the browser understands`,
+    );
+  });
 }
 
 function summarise(report: Report, failOn: Report["summary"]["failOn"]) {

@@ -45,8 +45,18 @@ export type A11yViolation = {
 
 export type Cell = { viewport: string; scheme: string };
 
+export type WaitUntil = "load" | "domcontentloaded" | "networkidle";
+
 export type Report = {
+  /** ui-assert version that wrote the report. */
+  version: string;
   url: string;
+  /** Where the page ended up, set only when it is not the URL asked for. */
+  finalUrl?: string;
+  /** The page's <title>. */
+  title?: string;
+  /** Config file whose options were applied, set by the CLI and the MCP server. */
+  config?: string;
   browser: string;
   startedAt: string;
   durationMs: number;
@@ -88,7 +98,16 @@ export type RunOptions = {
   schemes?: string[];
   themeAttr?: string;
   browser?: BrowserName;
-  wait?: string;
+  /** A selector to wait for, or extra milliseconds. */
+  wait?: string | number;
+  /** When the page counts as loaded (default networkidle, carrying on if the network never goes quiet). */
+  waitUntil?: WaitUntil;
+  /** Limit in ms for the load, the quiet network and the wait selector (default 30000 for the load, 10000 for the others). */
+  timeout?: number;
+  /** A Playwright storage state file (cookies and localStorage) for logged-in pages. */
+  storageState?: string;
+  /** Extra HTTP headers sent with every request. */
+  headers?: Record<string, string>;
   tokenPrefix?: string;
   props?: string[];
   ignore?: string[];

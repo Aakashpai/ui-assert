@@ -1,4 +1,5 @@
-import type { A11yViolation, LayoutFinding, Report, Severity, TokenFinding } from "./types.js";
+import { basename, dirname } from "node:path";
+import type { A11yViolation, Cell, LayoutFinding, Report, Severity, TokenFinding } from "./types.js";
 
 export function formatText(report: Report): string {
   const lines: string[] = [];
@@ -6,19 +7,40 @@ export function formatText(report: Report): string {
   const { viewports, schemes } = report.matrix;
   lines.push(
     `ui-assert ${report.url}  ${report.browser}  ${viewports.length} viewport${viewports.length === 1 ? "" : "s"} x ${schemes.join(",")}  (${secs}s)`,
-    "",
   );
+  // The page that was checked is not always the one asked for: say so, or a login screen passes unnoticed.
+  if (report.finalUrl) {
+    lines.push(`  redirected to ${report.finalUrl}${report.title ? `  "${report.title}"` : ""}`);
+  }
+  if (report.config) lines.push(`  config ${report.config}`);
+  lines.push("");
 
   if (report.tokens) lines.push(...tokensSection(report.tokens));
   if (report.layout) lines.push(...layoutSection(report.layout));
   if (report.a11y) lines.push(...a11ySection(report.a11y));
 
-  const { errors, warnings, passed } = report.summary;
-  lines.push(passed ? "PASS" : `FAIL  ${count(errors, "error")}, ${count(warnings, "warning")}`);
+  const { errors, warnings, passed, failOn } = report.summary;
+  // A bare PASS means nothing was found; otherwise say what was, and which rule let it pass.
+  const counts = errors || warnings || failOn !== "error"
+    ? `  ${count(errors, "error")}, ${count(warnings, "warning")}`
+    : "";
+  lines.push(`${passed ? "PASS" : "FAIL"}${counts}${failOn === "error" ? "" : `  (fail-on ${failOn})`}`);
   return lines.join("\n");
 }
 
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// "768x1024, 1280x800 dark" rather than every viewport and scheme pair spelt out.
+function where(hit: Cell[], all: Cell[]): string {
+  if (hit.length === all.length) return "all cells";
+  const parts: string[] = [];
+  for (const viewport of new Set(hit.map((c) => c.viewport))) {
+    const schemes = hit.filter((c) => c.viewport === viewport).map((c) => c.scheme);
+    const every = schemes.length === all.filter((c) => c.viewport === viewport).length;
+    parts.push(every ? viewport : `${viewport} ${schemes.join("+")}`);
+  }
+  return parts.join(", ");
+}
 
 function tally(severities: Severity[]): string {
   const e = severities.filter((s) => s === "error").length;
@@ -51,7 +73,7 @@ function describe(f: TokenFinding): string {
     case "undefined-token":
       return `undefined token ${f.token}`;
     case "fallback-used":
-      return `token undefined, fallback in use ${f.token}`;
+      return `fallback used for ${f.token}`;
     case "non-token-var":
       return `non-token custom property ${f.token}`;
     case "hardcoded":
@@ -62,13 +84,12 @@ function describe(f: TokenFinding): string {
 function layoutSection(layout: NonNullable<Report["layout"]>): string[] {
   // The same finding usually shows up in every cell; one line per distinct
   // problem, listing where it happened.
-  const merged = new Map<string, { cells: string[]; f: LayoutFinding; screenshot?: string }>();
+  const merged = new Map<string, { cells: Cell[]; f: LayoutFinding }>();
   for (const cell of layout.cells) {
     for (const f of cell.findings) {
       const k = `${f.kind}|${f.sample}|${f.message}`;
       const entry = merged.get(k) ?? { cells: [], f };
-      entry.cells.push(`${cell.viewport} ${cell.scheme}`);
-      if (!entry.screenshot && f.severity === "error" && cell.screenshot) entry.screenshot = cell.screenshot;
+      entry.cells.push(cell);
       merged.set(k, entry);
     }
   }
@@ -84,24 +105,26 @@ function layoutSection(layout: NonNullable<Report["layout"]>): string[] {
   if (!merged.size) return [head, ...notes, ""];
 
   const lines = [head];
-  for (const { cells, f, screenshot } of merged.values()) {
-    const where = cells.length === layout.cells.length ? "all cells" : cells.join(", ");
-    const shot = screenshot ? `  ${screenshot}` : "";
+  for (const { cells, f } of merged.values()) {
     lines.push(
-      `  ${pad(`[${where}]`, 30)} ${pad(f.severity, 8)} ${pad(f.message, 44)} ${f.sample}${shot}`.trimEnd(),
+      `  ${pad(`[${where(cells, layout.cells)}]`, 30)} ${pad(f.severity, 8)} ${pad(f.message, 44)} ${f.sample}`.trimEnd(),
     );
   }
-  lines.push(...notes, "");
+  lines.push(...notes);
+  // One line for the screenshots: a finding seen in several cells has several, not one.
+  const shots = layout.cells.flatMap((c) => (c.screenshot ? [c.screenshot] : []));
+  if (shots[0]) lines.push(`  screenshots in ${dirname(shots[0])}: ${shots.map((s) => basename(s)).join(", ")}`);
+  lines.push("");
   return lines;
 }
 
 function a11ySection(a11y: NonNullable<Report["a11y"]>): string[] {
   // The same violation repeats in most cells; collapse it to one line listing them.
-  const merged = new Map<string, { cells: string[]; v: A11yViolation }>();
+  const merged = new Map<string, { cells: Cell[]; v: A11yViolation }>();
   for (const cell of a11y.cells) {
     for (const v of cell.violations) {
       const entry = merged.get(v.id) ?? { cells: [], v };
-      entry.cells.push(`${cell.viewport} ${cell.scheme}`);
+      entry.cells.push(cell);
       merged.set(v.id, entry);
     }
   }
@@ -113,9 +136,8 @@ function a11ySection(a11y: NonNullable<Report["a11y"]>): string[] {
 
   const lines = [head];
   for (const { cells, v } of merged.values()) {
-    const where = cells.length === a11y.cells.length ? "all cells" : cells.join(", ");
     lines.push(
-      `  ${pad(`[${where}]`, 30)} ${pad(v.impact, 9)} ${pad(v.id, 20)} ${count(v.count, "node")}  ${pad(v.sample, 20)} ${v.help}  ${v.helpUrl}`.trimEnd(),
+      `  ${pad(`[${where(cells, a11y.cells)}]`, 30)} ${pad(v.impact, 9)} ${pad(v.id, 20)} ${count(v.count, "node")}  ${pad(v.sample, 20)} ${v.help}  ${v.helpUrl}`.trimEnd(),
     );
   }
   lines.push("");
