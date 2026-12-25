@@ -4,11 +4,11 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { defined, readConfig } from "./config.js";
-import { formatText } from "./report.js";
-import { BROWSERS, VERSION, explain, run } from "./run.js";
+import { formatAll } from "./report.js";
+import { BROWSERS, VERSION, explain, runAll } from "./run.js";
 import {
   DEFAULT_SCHEMES, DEFAULT_VIEWPORTS,
-  type BrowserName, type FailOn, type RunOptions, type WaitUntil,
+  type BrowserName, type FailOn, type RunOptions, type TokenKind, type WaitUntil,
 } from "./types.js";
 
 const USAGE = `ui-assert <url> [options]
@@ -44,6 +44,17 @@ ui-assert install [browser]   download the browser this version needs (default c
   -v, --version
   -h, --help
 
+Beta: off unless asked for, and may change in any release.
+  <url> <url> ...           several URLs in one run: a block per page, one verdict and
+                            one exit code for all (urls in the config file)
+  --baseline <file>         findings listed in this file are left out of the counts
+                            and the verdict, so only new ones fail the run
+  --update-baseline         write this run's findings to the --baseline file
+  --beta-token-kinds <list> also report sizes written as numbers instead of tokens:
+                            space, radius, type (warnings only)
+  --beta-annotate           scroll failing-cell screenshots to the first failing
+                            element and outline the failing elements
+
 Exit codes: 0 pass, 1 fail, 2 could not run (bad options, page or browser unavailable).`;
 
 const OPTIONS = {
@@ -71,6 +82,10 @@ const OPTIONS = {
   "fail-on": { type: "string" },
   config: { type: "string" },
   "no-config": { type: "boolean" },
+  baseline: { type: "string" },
+  "update-baseline": { type: "boolean" },
+  "beta-token-kinds": { type: "string" },
+  "beta-annotate": { type: "boolean" },
   version: { type: "boolean", short: "v" },
   help: { type: "boolean", short: "h" },
 } as const;
@@ -128,8 +143,10 @@ export async function main(argv: string[]): Promise<number> {
     return fail((err as Error).message);
   }
 
-  if (positionals.length > 1) return fail(`one URL per run, got ${positionals.length}`);
-  const url = positionals[0] ?? config.url;
+  // URLs on the command line replace the config file's, they do not add to them.
+  const [url, ...urls] = positionals.length
+    ? positionals
+    : [config.url, ...(config.urls ?? [])].filter((u) => u !== undefined);
   if (!url) return fail("no URL given\nrun ui-assert --help");
 
   const headers: Record<string, string> = {};
@@ -160,18 +177,25 @@ export async function main(argv: string[]): Promise<number> {
     a11y: values.a11y,
     out: values.out,
     failOn: values["fail-on"] as FailOn | undefined,
+    baseline: values.baseline,
+    updateBaseline: values["update-baseline"],
+    betaTokenKinds: list(values["beta-token-kinds"]) as TokenKind[] | undefined,
+    betaAnnotate: values["beta-annotate"],
   });
 
-  let report;
+  let reports;
   try {
-    report = await run({ ...config, ...flags, url });
+    reports = await runAll({ ...config, ...flags, url, urls });
   } catch (err) {
     return fail(explain(err));
   }
-  if (file) report.config = file;
+  if (file) for (const report of reports) report.config = file;
 
-  console.log(values.json ? JSON.stringify(report, null, 2) : formatText(report));
-  return report.summary.passed ? 0 : 1;
+  const passed = reports.every((r) => r.summary.passed);
+  // One page prints the report itself, as it always has; several (beta) are wrapped.
+  const json = reports.length === 1 ? reports[0] : { passed, reports };
+  console.log(values.json ? JSON.stringify(json, null, 2) : formatAll(reports));
+  return passed ? 0 : 1;
 }
 
 process.exitCode = await main(process.argv.slice(2));

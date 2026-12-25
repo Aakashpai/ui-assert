@@ -1,11 +1,12 @@
 #!/usr/bin/env node
+import { readFile } from "node:fs/promises";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { defined, readConfig } from "./config.js";
 import { OPTIONS } from "./options.js";
-import { formatText } from "./report.js";
-import { VERSION, explain, run } from "./run.js";
+import { formatAll } from "./report.js";
+import { VERSION, explain, runAll } from "./run.js";
 
 const DESCRIPTION = `Render a URL in a real browser and get a compact verdict on design tokens, layout and accessibility.
 
@@ -21,6 +22,10 @@ const INPUT = z.strictObject({
     .enum(["text", "json"])
     .optional()
     .describe("text verdict (default) or the full JSON report, which is several times larger"),
+  screenshots: z
+    .boolean()
+    .optional()
+    .describe("beta: also return up to two failing-cell screenshots as images, with the failing elements outlined; images cost far more context than the text"),
 });
 
 const server = new McpServer({ name: "ui-assert", version: VERSION });
@@ -33,15 +38,39 @@ server.registerTool(
     inputSchema: INPUT,
     annotations: { idempotentHint: true },
   },
-  async ({ format, url, ...options }) => {
+  async ({ format, url, urls, screenshots, ...options }) => {
     try {
       // Read per call, so the agent checks with the same options the CLI and CI use.
       const config = await readConfig();
-      const report = await run({ ...config.options, ...defined(options), url });
-      if (config.file) report.config = config.file;
-      const text = format === "json" ? JSON.stringify(report) : formatText(report);
+      const reports = await runAll({
+        ...config.options,
+        ...defined(options),
+        ...(screenshots ? { betaAnnotate: true } : {}),
+        url,
+        // The pages asked for here, not the config file's list.
+        urls: urls ?? [],
+      });
+      if (config.file) for (const report of reports) report.config = config.file;
+      const json = reports.length === 1
+        ? reports[0]
+        : { passed: reports.every((r) => r.summary.passed), reports };
+      const text = format === "json" ? JSON.stringify(json) : formatAll(reports);
+
+      const shots = screenshots
+        ? reports.flatMap((r) => r.layout?.cells.flatMap((c) => (c.screenshot ? [c.screenshot] : [])) ?? [])
+        : [];
+      const images = await Promise.all(
+        shots.slice(0, 2).map(async (path) => ({
+          type: "image" as const,
+          data: (await readFile(path)).toString("base64"),
+          mimeType: "image/png",
+        })),
+      );
+      const label = images.length
+        ? [{ type: "text" as const, text: `screenshots (beta): ${images.length} of ${shots.length}, failing elements outlined` }]
+        : [];
       // A FAIL verdict is a successful call: the tool answered the question.
-      return { content: [{ type: "text" as const, text }] };
+      return { content: [{ type: "text" as const, text }, ...label, ...images] };
     } catch (err) {
       return { isError: true, content: [{ type: "text" as const, text: explain(err) }] };
     }

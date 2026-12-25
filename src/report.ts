@@ -1,6 +1,16 @@
 import { basename, dirname } from "node:path";
 import type { A11yViolation, Cell, LayoutFinding, Report, Severity, TokenFinding } from "./types.js";
 
+/** Beta for more than one report: a block per page, then one line for the lot. */
+export function formatAll(reports: Report[]): string {
+  if (reports.length === 1) return formatText(reports[0]!);
+  const failed = reports.filter((r) => !r.summary.passed).length;
+  const verdict = failed
+    ? `FAIL  ${failed} of ${reports.length} pages failed`
+    : `PASS  ${reports.length} pages`;
+  return [...reports.map(formatText), `${verdict}  (beta: several URLs in one run)`].join("\n\n");
+}
+
 export function formatText(report: Report): string {
   const lines: string[] = [];
   const secs = (report.durationMs / 1000).toFixed(1);
@@ -19,7 +29,13 @@ export function formatText(report: Report): string {
   if (report.layout) lines.push(...layoutSection(report.layout));
   if (report.a11y) lines.push(...a11ySection(report.a11y));
 
-  const { errors, warnings, passed, failOn } = report.summary;
+  const { errors, warnings, passed, failOn, known } = report.summary;
+  if (report.baseline) {
+    const what = report.baseline.updated
+      ? `written with ${count(known ?? 0, "finding")}, all left out`
+      : `${count(known ?? 0, "known finding")} left out`;
+    lines.push(`baseline  ${what}   (beta, ${report.baseline.file})`, "");
+  }
   // A bare PASS means nothing was found; otherwise say what was, and which rule let it pass.
   const counts = errors || warnings || failOn !== "error"
     ? `  ${count(errors, "error")}, ${count(warnings, "warning")}`
@@ -54,11 +70,12 @@ function tokensSection(tokens: NonNullable<Report["tokens"]>): string[] {
     ? `, ${count(tokens.unmatchedRules, "rule")} not checked (selector not understood)`
     : "";
   const stats = `(${tokens.inspectedRules} rules inspected${unmatched}, ${count(tokens.skippedSheets, "sheet")} skipped)`;
-  const head = `tokens    ${tally(tokens.findings.map((f) => f.severity))}   ${stats}`;
-  if (!tokens.findings.length) return [head, ""];
+  const findings = tokens.findings.filter((f) => !f.known);
+  const head = `tokens    ${tally(findings.map((f) => f.severity))}   ${stats}`;
+  if (!findings.length) return [head, ""];
 
   const lines = [head];
-  for (const f of tokens.findings) {
+  for (const f of findings) {
     lines.push(
       `  ${pad(f.severity, 8)} ${pad(describe(f), 36)} ${pad(f.property, 22)} ${pad(f.selector, 24)} ${count(f.elements, "element")}`.trimEnd(),
     );
@@ -78,6 +95,8 @@ function describe(f: TokenFinding): string {
       return `non-token custom property ${f.token}`;
     case "hardcoded":
       return `hardcoded ${f.value}`;
+    case "hardcoded-size":
+      return `hardcoded size ${f.value} (beta)`;
   }
 }
 
@@ -86,8 +105,9 @@ function layoutSection(layout: NonNullable<Report["layout"]>): string[] {
   // problem, listing where it happened.
   const merged = new Map<string, { cells: Cell[]; f: LayoutFinding }>();
   for (const cell of layout.cells) {
-    for (const f of cell.findings) {
-      const k = `${f.kind}|${f.sample}|${f.message}`;
+    for (const f of cell.findings.filter((x) => !x.known)) {
+      // No message in the key: its pixel numbers change with the viewport, the problem does not.
+      const k = `${f.kind}|${f.sample}`;
       const entry = merged.get(k) ?? { cells: [], f };
       entry.cells.push(cell);
       merged.set(k, entry);
@@ -113,7 +133,8 @@ function layoutSection(layout: NonNullable<Report["layout"]>): string[] {
   lines.push(...notes);
   // One line for the screenshots: a finding seen in several cells has several, not one.
   const shots = layout.cells.flatMap((c) => (c.screenshot ? [c.screenshot] : []));
-  if (shots[0]) lines.push(`  screenshots in ${dirname(shots[0])}: ${shots.map((s) => basename(s)).join(", ")}`);
+  const marked = layout.cells.some((c) => c.annotated) ? "  (beta: failing elements outlined)" : "";
+  if (shots[0]) lines.push(`  screenshots in ${dirname(shots[0])}: ${shots.map((s) => basename(s)).join(", ")}${marked}`);
   lines.push("");
   return lines;
 }
@@ -122,7 +143,7 @@ function a11ySection(a11y: NonNullable<Report["a11y"]>): string[] {
   // The same violation repeats in most cells; collapse it to one line listing them.
   const merged = new Map<string, { cells: Cell[]; v: A11yViolation }>();
   for (const cell of a11y.cells) {
-    for (const v of cell.violations) {
+    for (const v of cell.violations.filter((x) => !x.known)) {
       const entry = merged.get(v.id) ?? { cells: [], v };
       entry.cells.push(cell);
       merged.set(v.id, entry);

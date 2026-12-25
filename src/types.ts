@@ -5,6 +5,8 @@ export type BrowserName = "chromium" | "firefox" | "webkit";
 export type TokenFindingKind =
   | "undefined-token"
   | "hardcoded"
+  /** Beta: a spacing, radius or type size written as a number, from betaTokenKinds. */
+  | "hardcoded-size"
   | "fallback-used"
   | "non-token-var";
 
@@ -17,7 +19,11 @@ export type TokenFinding = {
   selector: string;
   elements: number;
   sample: string;
+  /** Beta: listed in the baseline file, so left out of the counts and the verdict. */
+  known?: true;
 };
+
+export type TokenKind = "space" | "radius" | "type";
 
 export type LayoutFindingKind =
   | "page-overflow"
@@ -31,6 +37,8 @@ export type LayoutFinding = {
   severity: Severity;
   message: string;
   sample: string;
+  /** Beta: listed in the baseline file, so left out of the counts and the verdict. */
+  known?: true;
 };
 
 export type A11yViolation = {
@@ -39,8 +47,12 @@ export type A11yViolation = {
   severity: Severity;
   count: number;
   sample: string;
+  /** Every element the rule failed on. */
+  targets: string[];
   help: string;
   helpUrl: string;
+  /** Beta: every target is in the baseline file, so left out of the counts and the verdict. */
+  known?: true;
 };
 
 export type Cell = { viewport: string; scheme: string };
@@ -79,6 +91,8 @@ export type Report = {
       /** Elements past the first 5000, which were not looked at. */
       unscanned: number;
       screenshot?: string;
+      /** Beta: the screenshot is scrolled to the first failing element and the failing elements are outlined. */
+      annotated?: true;
     })[];
   };
   a11y?: {
@@ -88,7 +102,13 @@ export type Report = {
       contrastUnchecked: number;
     })[];
   };
-  summary: { errors: number; warnings: number; passed: boolean; failOn: FailOn };
+  /** Beta: the baseline file used, and whether this run wrote it. */
+  baseline?: { file: string; updated?: true };
+  summary: {
+    errors: number; warnings: number; passed: boolean; failOn: FailOn;
+    /** Beta: distinct findings left out because the baseline file lists them. */
+    known?: number;
+  };
 };
 
 export type RunOptions = {
@@ -118,6 +138,16 @@ export type RunOptions = {
   a11y?: boolean;
   out?: string;
   failOn?: FailOn;
+  /** Beta: more pages to check after url in the same run; runAll() reads it, run() does not. */
+  urls?: string[];
+  /** Beta: a file of known findings, which are left out of the counts and the verdict. */
+  baseline?: string;
+  /** Beta: write this run's findings to the baseline file. */
+  updateBaseline?: boolean;
+  /** Beta: also report spacing, radius or type sizes written as numbers (warnings only). */
+  betaTokenKinds?: TokenKind[];
+  /** Beta: scroll failing-cell screenshots to the first failing element and outline the failing elements. */
+  betaAnnotate?: boolean;
 };
 
 export const DEFAULT_PROPS = [

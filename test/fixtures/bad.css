@@ -62,6 +62,17 @@ body {
   background-color: #ffffff;
 }
 
+/* sizes written as numbers: reported only when asked for (beta) */
+.sized {
+  padding: 13px;
+  margin-top: 9px;
+  margin-bottom: 0;
+  border-radius: 7px;
+  font-size: 15px;
+  gap: var(--space-md);
+  letter-spacing: 1px;
+}
+
 /* var() written in a shorthand: the longhand reads back empty */
 .short-bg {
   background: var(--short-bg-missing);

@@ -8,6 +8,7 @@ export type TokensOptions = {
   includeThirdParty: boolean;
   strictTokens: boolean;
   tokenPrefix?: string;
+  betaTokenKinds: string[];
 };
 
 export type TokensResult = {
@@ -70,6 +71,32 @@ function collect(o: TokensOptions): TokensResult {
     "text-decoration-color": ["text-decoration"],
   };
   const SIDE = /^border-(top|right|bottom|left)-color$/;
+
+  // Beta. Each list is a shorthand followed by its longhands: the shorthand is
+  // read first, so padding: 13px is one finding and not four.
+  const SIDES = ["top", "right", "bottom", "left"];
+  const SIZES: Record<string, string[][]> = {
+    space: [
+      ["padding", ...SIDES.map((s) => `padding-${s}`)],
+      ["margin", ...SIDES.map((s) => `margin-${s}`)],
+      ["gap", "row-gap", "column-gap"],
+    ],
+    radius: [[
+      "border-radius", "border-top-left-radius", "border-top-right-radius",
+      "border-bottom-right-radius", "border-bottom-left-radius",
+    ]],
+    type: [["font-size"], ["line-height"], ["letter-spacing"]],
+  };
+  // ponytail: the allow-list is 0, percentages and up to 1px; pill radii (999px),
+  // em sizes and calc() terms are reported too. Tune it on real apps before this leaves beta.
+  function isSize(value: string): boolean {
+    const rest = value.replace(/var\((?:[^()]|\([^()]*\))*\)/g, "");
+    for (const [, n, unit] of rest.matchAll(/(-?\d*\.?\d+)([a-z]+)/gi)) {
+      const size = Math.abs(Number(n));
+      if (size > 0 && !(unit!.toLowerCase() === "px" && size <= 1)) return true;
+    }
+    return false;
+  }
 
   // run() has already checked that the scope matches and the ignore selectors parse.
   const scopeEl = document.querySelector(o.scope) as HTMLElement;
@@ -238,6 +265,21 @@ function collect(o: TokensOptions): TokensResult {
     }
   }
 
+  // Beta: sizes written as numbers. Warnings only, whatever strictTokens says.
+  function reportSizes(style: CSSStyleDeclaration, selector: string, els: () => Element[]) {
+    for (const group of o.betaTokenKinds.flatMap((kind) => SIZES[kind] ?? [])) {
+      const short = style.getPropertyValue(group[0]!).trim();
+      for (const prop of short ? [group[0]!] : group.slice(1)) {
+        const value = style.getPropertyValue(prop).trim();
+        if (!isSize(value) || !els().length) continue;
+        add({
+          kind: "hardcoded-size", severity: "warning", property: prop, value,
+          selector, elements: els().length, sample: elementPath(els()[0]!),
+        });
+      }
+    }
+  }
+
   let skippedSheets = 0;
   let inspectedRules = 0;
 
@@ -257,6 +299,7 @@ function collect(o: TokensOptions): TokensResult {
       if (!style || typeof selectorText !== "string") continue;
       inspectedRules++;
       let els: Element[] | null = null;
+      reportSizes(style, selectorText, () => (els ??= match(selectorText)));
       for (const name of o.props) {
         const { value, prop } = read(style, name);
         if (!value) continue;
@@ -291,6 +334,7 @@ function collect(o: TokensOptions): TokensResult {
   );
   for (const el of inScope) {
     const style = (el as HTMLElement).style;
+    reportSizes(style, `${elementPath(el)} [style]`, () => [el]);
     for (const name of o.props) {
       const { value, prop } = read(style, name);
       if (!value) continue;

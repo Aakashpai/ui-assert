@@ -1,14 +1,14 @@
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import * as playwright from "playwright";
-import type { Page } from "playwright";
+import type { Browser, Page } from "playwright";
 import { checkA11y } from "./checks/a11y.js";
-import { checkLayout } from "./checks/layout.js";
+import { MARK, checkLayout } from "./checks/layout.js";
 import { checkTokens, mergeTokens, type TokensResult } from "./checks/tokens.js";
 import {
   DEFAULT_PROPS, DEFAULT_SCHEMES, DEFAULT_VIEWPORTS,
-  type Report, type RunOptions,
+  type Report, type RunOptions, type TokenKind,
 } from "./types.js";
 
 export const VERSION = (
@@ -16,36 +16,48 @@ export const VERSION = (
 ).version;
 
 export async function run(options: RunOptions): Promise<Report> {
-  const o = {
-    scope: "body",
-    viewports: DEFAULT_VIEWPORTS,
-    schemes: DEFAULT_SCHEMES,
-    browser: "chromium" as const,
-    wait: "250" as string | number,
-    waitUntil: "networkidle" as const,
-    props: DEFAULT_PROPS,
-    ignore: [] as string[],
-    includeThirdParty: false,
-    strictTokens: false,
-    tokens: true,
-    layout: true,
-    a11y: true,
-    out: "ui-assert-out",
-    failOn: "error" as const,
-    // The CLI passes every flag, so drop the unset ones or they beat the defaults.
-    ...(Object.fromEntries(
-      Object.entries(options).filter(([, v]) => v !== undefined),
-    ) as RunOptions),
-  };
+  return (await runAll({ ...options, urls: [] }))[0]!;
+}
 
+const withDefaults = (options: RunOptions) => ({
+  scope: "body",
+  viewports: DEFAULT_VIEWPORTS,
+  schemes: DEFAULT_SCHEMES,
+  browser: "chromium" as const,
+  wait: "250" as string | number,
+  waitUntil: "networkidle" as const,
+  props: DEFAULT_PROPS,
+  ignore: [] as string[],
+  includeThirdParty: false,
+  strictTokens: false,
+  tokens: true,
+  layout: true,
+  a11y: true,
+  out: "ui-assert-out",
+  failOn: "error" as const,
+  urls: [] as string[],
+  updateBaseline: false,
+  betaTokenKinds: [] as TokenKind[],
+  betaAnnotate: false,
+  // The CLI passes every flag, so drop the unset ones or they beat the defaults.
+  ...(Object.fromEntries(
+    Object.entries(options).filter(([, v]) => v !== undefined),
+  ) as RunOptions),
+});
+type Options = ReturnType<typeof withDefaults>;
+
+/** Beta: url and then urls in one browser, one report per page. The shape of the result may change. */
+export async function runAll(options: RunOptions): Promise<Report[]> {
+  const o = withDefaults(options);
   o.viewports = [...new Set(o.viewports)];
   o.schemes = [...new Set(o.schemes)];
   validate(o);
   const out = resolve(o.out);
   if (o.layout) await clearScreenshots(out);
+  // Read before the browser opens, so a missing file costs nothing.
+  const baseline = o.baseline === undefined ? undefined : resolve(o.baseline);
+  const known = baseline && !o.updateBaseline ? await readBaseline(baseline) : undefined;
 
-  const startedAt = new Date();
-  const t0 = Date.now();
   const browser = await playwright[o.browser].launch().catch((err: Error) => {
     if (!/Executable doesn't exist/.test(err.message)) throw err;
     throw new Error(
@@ -53,6 +65,25 @@ export async function run(options: RunOptions): Promise<Report> {
     );
   });
 
+  const urls = [...new Set([o.url, ...o.urls])];
+  const reports: Report[] = [];
+  try {
+    for (const [i, url] of urls.entries()) {
+      // Screenshot names carry no URL, so with several pages they get the page's number in front.
+      reports.push(await check(browser, { ...o, url }, out, urls.length > 1 ? `${i + 1}-` : ""));
+    }
+  } finally {
+    await browser.close();
+  }
+
+  if (baseline) await applyBaseline(reports, baseline, known);
+  for (const report of reports) report.summary = summarise(report, o.failOn);
+  return reports;
+}
+
+async function check(browser: Browser, o: Options, out: string, prefix: string): Promise<Report> {
+  const startedAt = new Date();
+  const t0 = Date.now();
   const report: Report = {
     version: VERSION,
     url: o.url,
@@ -63,14 +94,14 @@ export async function run(options: RunOptions): Promise<Report> {
     summary: { errors: 0, warnings: 0, passed: true, failOn: o.failOn },
   };
 
+  // Reduced motion from the first paint, so intro animations are not caught half way.
+  const context = await browser
+    .newContext({ reducedMotion: "reduce", storageState: o.storageState, extraHTTPHeaders: o.headers })
+    .catch((err: Error) => {
+      if (!/storage state/i.test(err.message)) throw err;
+      throw new Error(`could not read the storage state file ${o.storageState}`);
+    });
   try {
-    // Reduced motion from the first paint, so intro animations are not caught half way.
-    const context = await browser
-      .newContext({ reducedMotion: "reduce", storageState: o.storageState, extraHTTPHeaders: o.headers })
-      .catch((err: Error) => {
-        if (!/storage state/i.test(err.message)) throw err;
-        throw new Error(`could not read the storage state file ${o.storageState}`);
-      });
     const page = await context.newPage();
 
     const res = await page
@@ -143,8 +174,26 @@ export async function run(options: RunOptions): Promise<Report> {
               await mkdir(out, { recursive: true });
               outMade = true;
             }
-            cell.screenshot = join(out, `${viewport}-${scheme}.png`);
+            cell.screenshot = join(out, `${prefix}${viewport}-${scheme}.png`);
+            if (o.betaAnnotate) {
+              cell.annotated = true;
+              await page.evaluate((mark) => {
+                const style = document.createElement("style");
+                style.id = mark;
+                style.textContent = `[${mark}] { outline: 3px solid #f0f !important; outline-offset: 2px !important; }`;
+                document.head.append(style);
+                document.querySelector(`[${mark}]`)?.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+              }, MARK);
+            }
             await page.screenshot({ fullPage: false, path: cell.screenshot });
+            // Put the page back as it was, or the marks would be in the next check's results.
+            if (o.betaAnnotate) {
+              await page.evaluate((mark) => {
+                document.getElementById(mark)?.remove();
+                document.querySelectorAll(`[${mark}]`).forEach((el) => el.removeAttribute(mark));
+                window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+              }, MARK);
+            }
           }
           layoutCells.push(cell);
         }
@@ -159,18 +208,67 @@ export async function run(options: RunOptions): Promise<Report> {
     if (o.layout) report.layout = { cells: layoutCells };
     if (o.a11y) report.a11y = { cells: a11yCells };
   } finally {
-    await browser.close();
+    await context.close();
   }
 
   report.durationMs = Date.now() - t0;
-  report.summary = summarise(report, o.failOn);
   return report;
+}
+
+// Beta. One key per finding, made of things that stay the same between runs:
+// the page's path (not its origin, which differs between a laptop and CI), and
+// no pixel numbers. An axe rule has one key per element it failed on, so a new
+// element under a known rule is not hidden.
+function* keyed(report: Report): Generator<[{ known?: true }, string[]]> {
+  const at = URL.parse(report.url);
+  const page = at ? at.pathname + at.search : report.url;
+  for (const f of report.tokens?.findings ?? []) {
+    yield [f, [`${page}|tokens|${f.kind}|${f.property}|${f.value}|${f.selector}`]];
+  }
+  for (const c of report.layout?.cells ?? []) {
+    for (const f of c.findings) yield [f, [`${page}|layout|${f.kind}|${f.sample}`]];
+  }
+  for (const c of report.a11y?.cells ?? []) {
+    for (const v of c.violations) yield [v, v.targets.map((t) => `${page}|a11y|${v.id}|${t}`)];
+  }
+}
+
+async function readBaseline(file: string): Promise<Set<string>> {
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch {
+    throw new Error(`could not read the baseline file ${file}; write it with --update-baseline`);
+  }
+  try {
+    const { keys } = JSON.parse(text) as { keys: string[] };
+    return new Set(keys);
+  } catch {
+    throw new Error(`the baseline file ${file} is not one this version wrote; write it again with --update-baseline`);
+  }
+}
+
+// Without a set of known keys this run writes the file, and everything it found is known.
+async function applyBaseline(reports: Report[], file: string, known?: Set<string>) {
+  const found = reports.flatMap((r) => [...keyed(r)]);
+  if (!known) {
+    known = new Set(found.flatMap(([, keys]) => keys));
+    await writeFile(file, `${JSON.stringify({ keys: [...known].sort() }, null, 2)}\n`).catch(() => {
+      throw new Error(`could not write the baseline file ${file}`);
+    });
+    for (const report of reports) report.baseline = { file, updated: true };
+  } else {
+    for (const report of reports) report.baseline = { file };
+  }
+  for (const [finding, keys] of found) {
+    if (keys.length && keys.every((k) => known.has(k))) finding.known = true;
+  }
 }
 
 const SCHEMES = ["light", "dark", "no-preference"] as const;
 export const BROWSERS = ["chromium", "firefox", "webkit"];
 const WAIT_UNTIL = ["load", "domcontentloaded", "networkidle"];
-const SHOT = /^\d+x\d+-(light|dark|no-preference)\.png$/;
+const SHOT = /^(\d+-)?\d+x\d+-(light|dark|no-preference)\.png$/;
 
 // Screenshots from an earlier run would read as this run's. Only files this
 // tool names are removed, so pointing --out at a folder with other images is safe.
@@ -179,6 +277,7 @@ async function clearScreenshots(dir: string) {
   await Promise.all(names.filter((n) => SHOT.test(n)).map((n) => rm(join(dir, n), { force: true })));
 }
 const FAIL_ON = ["error", "warning", "none"];
+const TOKEN_KINDS = ["space", "radius", "type"];
 
 // Options arrive untyped from flags, config files and MCP calls; reject bad ones
 // before launching a browser rather than failing deep inside Playwright.
@@ -186,7 +285,13 @@ function validate(o: {
   viewports: string[]; schemes: string[]; browser: string; failOn: string;
   tokens: boolean; layout: boolean; a11y: boolean;
   wait: string | number; waitUntil: string; timeout?: number;
+  baseline?: string; updateBaseline: boolean; betaTokenKinds: string[];
 }) {
+  if (o.updateBaseline && !o.baseline) throw new Error("updateBaseline needs a baseline file to write");
+  const kind = o.betaTokenKinds.find((k) => !TOKEN_KINDS.includes(k));
+  if (kind !== undefined) {
+    throw new Error(`invalid token kind "${kind}": expected ${TOKEN_KINDS.join(" | ")}`);
+  }
   if (!o.tokens && !o.layout && !o.a11y) throw new Error("every check is turned off, nothing to run");
   if (!o.viewports.length) throw new Error("no viewports given");
   if (!o.schemes.length) throw new Error("no colour schemes given");
@@ -280,31 +385,26 @@ function summarise(report: Report, failOn: Report["summary"]["failOn"]) {
   let warnings = 0;
   const bump = (s: "error" | "warning") => (s === "error" ? errors++ : warnings++);
 
-  for (const f of report.tokens?.findings ?? []) bump(f.severity);
-
   // Count distinct problems, not problem x cell: the same overflow in six
-  // cells is one thing to fix.
-  const layoutSeen = new Set<string>();
+  // cells is one thing to fix. A problem is known (beta, from the baseline file)
+  // only when it is known in every cell it shows up in.
+  const seen = new Map<string, { severity: "error" | "warning"; known: boolean }>();
+  const note = (k: string, f: { severity: "error" | "warning"; known?: true }) => {
+    const entry = seen.get(k) ?? { severity: f.severity, known: true };
+    entry.known &&= !!f.known;
+    seen.set(k, entry);
+  };
+  for (const [i, f] of (report.tokens?.findings ?? []).entries()) note(`tokens|${i}`, f);
   for (const c of report.layout?.cells ?? []) {
-    for (const f of c.findings) {
-      const k = `${f.kind}|${f.sample}|${f.message}`;
-      if (!layoutSeen.has(k)) {
-        layoutSeen.add(k);
-        bump(f.severity);
-      }
-    }
+    for (const f of c.findings) note(`layout|${f.kind}|${f.sample}`, f);
   }
-  const a11ySeen = new Set<string>();
   for (const c of report.a11y?.cells ?? []) {
-    for (const v of c.violations) {
-      if (!a11ySeen.has(v.id)) {
-        a11ySeen.add(v.id);
-        bump(v.severity);
-      }
-    }
+    for (const v of c.violations) note(`a11y|${v.id}`, v);
   }
+  let known = 0;
+  for (const entry of seen.values()) entry.known ? known++ : bump(entry.severity);
 
   const passed =
     failOn === "none" ? true : failOn === "warning" ? errors + warnings === 0 : errors === 0;
-  return { errors, warnings, passed, failOn };
+  return { errors, warnings, passed, failOn, ...(report.baseline ? { known } : {}) };
 }

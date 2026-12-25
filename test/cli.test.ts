@@ -88,11 +88,79 @@ describe("cli", () => {
     expect(stderr.trim()).toBe(`scope ".nope" matched nothing on ${origin}/good.html`);
   });
 
-  it("exits 2 when given more than one URL", async () => {
-    const { code, stdout, stderr } = await cli([`${origin}/good.html`, `${origin}/bad.html`]);
-    expect(code).toBe(2);
-    expect(stdout).toBe("");
-    expect(stderr.trim()).toBe("one URL per run, got 2");
+  it("beta: checks several URLs in one run and fails if any page fails", async () => {
+    const one = ["--viewports", "375x812", "--schemes", "light"];
+    const mixed = await cli([`${origin}/good.html`, `${origin}/bad.html`, ...one]);
+    expect(mixed.code).toBe(1);
+    expect(mixed.stdout.match(/^ui-assert http/gm)).toHaveLength(2);
+    expect(mixed.stdout.trim().split("\n").at(-1)).toBe("FAIL  1 of 2 pages failed  (beta: several URLs in one run)");
+
+    const json = await cli([`${origin}/good.html`, `${origin}/bad.html`, ...one, "--json"]);
+    const parsed = JSON.parse(json.stdout);
+    expect(parsed.passed).toBe(false);
+    expect(parsed.reports.map((r: { url: string }) => r.url)).toEqual([`${origin}/good.html`, `${origin}/bad.html`]);
+
+    const gone = await cli([`${origin}/good.html`, `${origin}/nope.html`, ...one]);
+    expect(gone.code).toBe(2);
+    expect(gone.stdout).toBe("");
+    expect(gone.stderr.trim()).toBe(`${origin}/nope.html responded 404 Not Found`);
+  });
+
+  it("beta: reads urls from the config file, and URLs on the command line replace them", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ui-assert-"));
+    writeFileSync(
+      join(dir, "ui-assert.config.json"),
+      JSON.stringify({ urls: [`${origin}/good.html`, `${origin}/bad.html`], viewports: ["375x812"], schemes: ["light"] }),
+    );
+    const fromConfig = await cli([], dir);
+    const replaced = await cli([`${origin}/good.html`], dir);
+    rmSync(dir, { recursive: true, force: true });
+    expect(fromConfig.code).toBe(1);
+    expect(fromConfig.stdout).toContain("FAIL  1 of 2 pages failed");
+    expect(replaced.code).toBe(0);
+    expect(replaced.stdout.trim().split("\n").at(-1)).toBe("PASS");
+  });
+
+  it("beta: --update-baseline writes the file and --baseline then lets only new findings fail", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ui-assert-"));
+    const file = join(dir, "known.json");
+    const one = ["--viewports", "375x812", "--schemes", "light"];
+    const missing = await cli([`${origin}/bad.html`, ...one, "--baseline", file]);
+    const noFile = await cli([`${origin}/bad.html`, ...one, "--update-baseline"]);
+    const written = await cli([`${origin}/bad.html`, ...one, "--baseline", file, "--update-baseline"]);
+    const again = await cli([`${origin}/bad.html`, ...one, "--baseline", file, "--json"]);
+    // The file was written without the size findings, so with them on they are new.
+    const more = await cli([
+      `${origin}/bad.html`, ...one, "--baseline", file, "--beta-token-kinds", "space,radius", "--fail-on", "warning",
+    ]);
+    rmSync(dir, { recursive: true, force: true });
+
+    expect([missing.code, missing.stderr.trim()]).toEqual([2, `could not read the baseline file ${file}; write it with --update-baseline`]);
+    expect([noFile.code, noFile.stderr.trim()]).toEqual([2, "updateBaseline needs a baseline file to write"]);
+    expect(written.code).toBe(0);
+    expect(written.stdout).toMatch(/\nbaseline  written with \d+ findings, all left out   \(beta, /);
+    expect(again.code).toBe(0);
+    expect(JSON.parse(again.stdout).summary).toMatchObject({ errors: 0, warnings: 0, passed: true });
+    expect(JSON.parse(again.stdout).baseline).toEqual({ file });
+    expect(more.code).toBe(1);
+    expect(more.stdout).toContain("hardcoded size 13px (beta)");
+    expect(more.stdout).not.toContain("undefined token");
+  });
+
+  it("beta: --beta-annotate outlines the screenshots, and a bad token kind exits 2", async () => {
+    const marked = await cli([`${origin}/bad.html`, "--viewports", "375x812", "--schemes", "light", "--beta-annotate"]);
+    const badKind = await cli([`${origin}/bad.html`, "--beta-token-kinds", "colour"]);
+    expect(marked.code).toBe(1);
+    expect(marked.stdout).toContain("375x812-light.png  (beta: failing elements outlined)");
+    expect([badKind.code, badKind.stderr.trim()]).toEqual([2, 'invalid token kind "colour": expected space | radius | type']);
+  });
+
+  it("lists the beta options under their own heading in --help", async () => {
+    const { stdout } = await cli(["--help"]);
+    const beta = stdout.slice(stdout.indexOf("Beta: off unless asked for"));
+    for (const flag of ["<url> <url>", "--baseline", "--update-baseline", "--beta-token-kinds", "--beta-annotate"]) {
+      expect(beta).toContain(flag);
+    }
   });
 
   it("exits 2 with no URL", async () => {

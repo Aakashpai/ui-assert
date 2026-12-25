@@ -2,8 +2,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { formatText } from "../src/report.js";
-import { run } from "../src/run.js";
+import { formatAll, formatText } from "../src/report.js";
+import { run, runAll } from "../src/run.js";
 import type { Report } from "../src/types.js";
 import { startServer } from "./server.js";
 
@@ -324,6 +324,166 @@ describe("screenshots", () => {
     const left = { stale: existsSync(join(dir, "375x812-dark.png")), other: existsSync(join(dir, "logo.png")) };
     rmSync(dir, { recursive: true, force: true });
     expect(left).toEqual({ stale: false, other: true });
+  });
+});
+
+describe("beta: baseline", () => {
+  const one = { viewports: ["375x812"], schemes: ["light"], out: OUT };
+  let dir: string;
+  let file: string;
+  let written: Report;
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "ui-assert-"));
+    file = join(dir, "baseline.json");
+    written = await run({ url: `${origin}/bad.html`, ...one, baseline: file, updateBaseline: true });
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("writes the findings as keys with no origin and no pixel numbers", () => {
+    const { keys } = JSON.parse(readFileSync(file, "utf8")) as { keys: string[] };
+    expect(keys).toContain("/bad.html|layout|text-overflow|body > main > div.nowrap");
+    expect(keys).toContain("/bad.html|a11y|image-alt|img");
+    expect(keys.filter((k) => k.includes(origin) || /\|layout\|.*\d+px/.test(k))).toEqual([]);
+    expect(written.summary).toMatchObject({ errors: 0, warnings: 0, passed: true });
+    expect(written.summary.known).toBeGreaterThan(5);
+    expect(formatText(written)).toContain(`baseline  written with ${written.summary.known} findings, all left out   (beta, ${file})`);
+  });
+
+  it("passes when every finding is in the file, and says how many were left out", async () => {
+    const r = await run({ url: `${origin}/bad.html`, ...one, baseline: file });
+    expect(r.summary).toEqual({ errors: 0, warnings: 0, passed: true, failOn: "error", known: written.summary.known });
+    const text = formatText(r);
+    expect(text).toContain(`baseline  ${r.summary.known} known findings left out   (beta, ${file})`);
+    expect(text).not.toContain("undefined token");
+    expect(text).toContain("a11y      ok");
+  });
+
+  it("fails on a finding the file does not list, and shows only that one", async () => {
+    const { keys } = JSON.parse(readFileSync(file, "utf8")) as { keys: string[] };
+    const partial = join(dir, "partial.json");
+    writeFileSync(partial, JSON.stringify({ keys: keys.filter((k) => !k.includes("|image-alt|")) }));
+    const r = await run({ url: `${origin}/bad.html`, ...one, baseline: partial });
+    expect(r.summary).toMatchObject({ errors: 1, warnings: 0, passed: false, known: written.summary.known! - 1 });
+    const text = formatText(r);
+    expect(text).toContain("image-alt");
+    expect(text).not.toContain("color-contrast");
+    expect(text.split("\n").at(-1)).toBe("FAIL  1 error, 0 warnings");
+  });
+
+  it("refuses a missing or foreign file, and an update with no file", async () => {
+    await expect(run({ url: `${origin}/bad.html`, ...one, baseline: join(dir, "nope.json") })).rejects.toThrow(
+      `could not read the baseline file ${join(dir, "nope.json")}; write it with --update-baseline`,
+    );
+    writeFileSync(join(dir, "other.json"), "[1]");
+    await expect(run({ url: `${origin}/bad.html`, ...one, baseline: join(dir, "other.json") })).rejects.toThrow(
+      "is not one this version wrote",
+    );
+    await expect(run({ url: `${origin}/bad.html`, ...one, updateBaseline: true })).rejects.toThrow(
+      "updateBaseline needs a baseline file to write",
+    );
+  });
+
+  it("leaves a report without a baseline as it was", () => {
+    expect(bad.baseline).toBeUndefined();
+    expect(bad.summary.known).toBeUndefined();
+    expect(formatText(bad)).not.toContain("baseline");
+  });
+});
+
+describe("beta: several URLs", () => {
+  let reports: Report[];
+  let dir: string;
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "ui-assert-"));
+    reports = await runAll({
+      url: `${origin}/good.html`, urls: [`${origin}/bad.html`, `${origin}/good.html`],
+      viewports: ["375x812"], schemes: ["light"], out: dir,
+    });
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("gives one report per page, each page once", () => {
+    expect(reports.map((r) => [r.url, r.summary.passed])).toEqual([
+      [`${origin}/good.html`, true],
+      [`${origin}/bad.html`, false],
+    ]);
+  });
+
+  it("numbers the screenshots by page so they cannot collide", () => {
+    expect(reports[1]!.layout!.cells[0]!.screenshot).toBe(join(dir, "2-375x812-light.png"));
+    expect(existsSync(join(dir, "2-375x812-light.png"))).toBe(true);
+  });
+
+  it("prints a block per page and one labelled verdict", () => {
+    const text = formatAll(reports);
+    expect(text.match(/^ui-assert http/gm)).toHaveLength(2);
+    expect(text.split("\n").at(-1)).toBe("FAIL  1 of 2 pages failed  (beta: several URLs in one run)");
+    expect(formatAll([reports[0]!, reports[0]!]).split("\n").at(-1)).toBe("PASS  2 pages  (beta: several URLs in one run)");
+    expect(formatAll([reports[1]!])).toBe(formatText(reports[1]!));
+  });
+
+  it("is ignored by run(), which checks one page", async () => {
+    const r = await run({
+      url: `${origin}/good.html`, urls: [`${origin}/bad.html`], viewports: ["375x812"], schemes: ["light"], out: dir,
+    });
+    expect(r.url).toBe(`${origin}/good.html`);
+    expect(r.summary.passed).toBe(true);
+  });
+});
+
+describe("beta: sizes written as numbers", () => {
+  const one = { viewports: ["375x812"], schemes: ["light"], out: OUT, layout: false, a11y: false };
+  const sized = (r: Report) =>
+    r.tokens!.findings.filter((f) => f.kind === "hardcoded-size" && f.selector === ".sized");
+
+  it("reports nothing of the kind unless asked", () => {
+    expect(tokenKinds(bad, "hardcoded-size")).toEqual([]);
+  });
+
+  it("reports a shorthand once, skips 0, 1px and var(), and only warns", async () => {
+    const r = await run({
+      url: `${origin}/bad.html`, ...one, betaTokenKinds: ["space", "radius", "type"], strictTokens: true,
+    });
+    expect(sized(r).map((f) => [f.property, f.value, f.severity]).sort()).toEqual([
+      ["border-radius", "7px", "warning"],
+      ["font-size", "15px", "warning"],
+      ["margin-top", "9px", "warning"],
+      ["padding", "13px", "warning"],
+    ]);
+    expect(formatText(r)).toContain("hardcoded size 13px (beta)");
+  });
+
+  it("reports only the kinds asked for", async () => {
+    const r = await run({ url: `${origin}/bad.html`, ...one, betaTokenKinds: ["radius"] });
+    expect(sized(r).map((f) => f.property)).toEqual(["border-radius"]);
+  });
+
+  it("refuses a kind it does not know", async () => {
+    await expect(
+      run({ url: `${origin}/bad.html`, ...one, betaTokenKinds: ["colour" as never] }),
+    ).rejects.toThrow('invalid token kind "colour": expected space | radius | type');
+  });
+});
+
+describe("beta: outlined screenshots", () => {
+  it("marks the screenshot, changes the picture and leaves the findings alone", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ui-assert-"));
+    // Its own unmarked run: the shared one's screenshots are cleared by every later run into OUT.
+    const fresh = await run({ url: `${origin}/bad.html`, out: join(dir, "plain"), viewports: ["375x812"] });
+    const r = await run({ url: `${origin}/bad.html`, out: join(dir, "marked"), viewports: ["375x812"], betaAnnotate: true });
+    const plain = fresh.layout!.cells.map((c) => readFileSync(c.screenshot!));
+    const marked = r.layout!.cells.map((c) => readFileSync(c.screenshot!));    rmSync(dir, { recursive: true, force: true });
+
+    expect(r.layout!.cells.map((c) => c.annotated)).toEqual([true, true]);
+    expect(marked[0]!.equals(plain[0]!)).toBe(false);
+    expect(marked[1]!.equals(plain[1]!)).toBe(false);
+    // The marks are gone before the next check and the next cell: same findings as an unmarked run.
+    expect(r.tokens!.findings).toEqual(bad.tokens!.findings);
+    expect(r.a11y).toEqual(bad.a11y);
+    expect(r.layout!.cells.map((c) => c.findings)).toEqual(bad.layout!.cells.map((c) => c.findings));
+    expect(formatText(r)).toMatch(/375x812-dark\.png  \(beta: failing elements outlined\)$/m);
+    expect(bad.layout!.cells[0]!.annotated).toBeUndefined();
+    expect(formatText(bad)).not.toContain("outlined");
   });
 });
 

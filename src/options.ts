@@ -68,6 +68,26 @@ export const OPTIONS = {
     .string()
     .optional()
     .describe("directory for failing-cell screenshots (default ./ui-assert-out)"),
+  urls: z
+    .array(z.string())
+    .optional()
+    .describe("beta: more URLs to check after url in the same run; one block per page, then one verdict for all"),
+  baseline: z
+    .string()
+    .optional()
+    .describe("beta: path to a baseline file; findings listed in it are left out of the counts and the verdict"),
+  updateBaseline: z
+    .boolean()
+    .optional()
+    .describe("beta: write this run's findings to the baseline file"),
+  betaTokenKinds: z
+    .array(z.enum(["space", "radius", "type"]))
+    .optional()
+    .describe("beta: also report spacing, radius or type sizes written as numbers instead of tokens (warnings only)"),
+  betaAnnotate: z
+    .boolean()
+    .optional()
+    .describe("beta: scroll failing-cell screenshots to the first failing element and outline the failing elements"),
 };
 
 export const CONFIG = z.strictObject({ url: z.string().optional(), ...OPTIONS });

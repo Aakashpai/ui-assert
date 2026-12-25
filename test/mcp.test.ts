@@ -108,6 +108,50 @@ describe("mcp server", () => {
     expect(text).toBe(`scope "#does-not-exist" matched nothing on ${origin}/good.html`);
   });
 
+  it("labels every beta argument as beta", async () => {
+    const { tools } = await client.listTools();
+    const props = tools[0]!.inputSchema.properties as Record<string, { description: string }>;
+    for (const key of ["urls", "baseline", "updateBaseline", "betaTokenKinds", "betaAnnotate", "screenshots"]) {
+      expect([key, props[key]?.description.startsWith("beta: ")]).toEqual([key, true]);
+    }
+  });
+
+  it("beta: returns text only by default and at most two outlined screenshots when asked", async () => {
+    const args = { url: `${origin}/bad.html`, out: OUT, viewports: ["375x812", "768x1024"] };
+    const plain = await client.callTool({ name: "ui_assert", arguments: args });
+    const shown = await client.callTool({ name: "ui_assert", arguments: { ...args, screenshots: true } });
+    const blocks = shown.content as { type: string; text?: string; mimeType?: string; data?: string }[];
+
+    expect((plain.content as { type: string }[]).map((c) => c.type)).toEqual(["text"]);
+    expect(blocks.map((c) => c.type)).toEqual(["text", "text", "image", "image"]);
+    expect(blocks[0]!.text).toContain("(beta: failing elements outlined)");
+    expect(blocks[1]!.text).toBe("screenshots (beta): 2 of 4, failing elements outlined");
+    expect(blocks[2]!.mimeType).toBe("image/png");
+    // Base64 of the PNG signature.
+    expect(blocks[2]!.data!.startsWith("iVBORw0KGgo")).toBe(true);
+  });
+
+  it("beta: checks urls after url, with one verdict for all", async () => {
+    const { text } = await callText(`${origin}/good.html`, { urls: [`${origin}/bad.html`], schemes: ["light"] });
+    expect(text.match(/^ui-assert http/gm)).toHaveLength(2);
+    expect(text.split("\n").at(-1)).toBe("FAIL  1 of 2 pages failed  (beta: several URLs in one run)");
+    const json = await callText(`${origin}/good.html`, { urls: [`${origin}/bad.html`], schemes: ["light"], format: "json" });
+    expect(JSON.parse(json.text).reports).toHaveLength(2);
+  });
+
+  it("beta: takes a baseline file and the size kinds", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ui-assert-"));
+    const baseline = join(dir, "known.json");
+    const one = { schemes: ["light"], baseline };
+    const written = await callText(`${origin}/bad.html`, { ...one, updateBaseline: true });
+    const more = await callText(`${origin}/bad.html`, { ...one, betaTokenKinds: ["radius"], failOn: "warning" });
+    rmSync(dir, { recursive: true, force: true });
+    expect(written.text).toMatch(/baseline  written with \d+ findings/);
+    expect(written.text.split("\n").at(-1)).toBe("PASS");
+    expect(more.text).toContain("hardcoded size 7px (beta)");
+    expect(more.text).toMatch(/FAIL  0 errors, \d+ warnings?  \(fail-on warning\)$/);
+  });
+
   it("applies the config file in its working directory, and arguments win", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ui-assert-"));
     writeFileSync(join(dir, "ui-assert.config.json"), JSON.stringify({ failOn: "none", schemes: ["light"] }));

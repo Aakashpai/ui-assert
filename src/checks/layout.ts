@@ -1,7 +1,10 @@
 import type { Page } from "playwright";
 import type { LayoutFinding, LayoutFindingKind } from "../types.js";
 
-export type LayoutOptions = { scope: string; ignore: string[] };
+export type LayoutOptions = { scope: string; ignore: string[]; betaAnnotate?: boolean };
+
+/** Beta: set on elements with a layout error, for the outlined screenshot. run() removes it again. */
+export const MARK = "data-ui-assert-mark";
 
 const TARGETS =
   'a[href], button, input:not([type=hidden]), select, textarea, [role=button], [role=link], [role=menuitem], [role=tab], [role=checkbox], [role=radio], [role=switch], [tabindex]:not([tabindex="-1"])';
@@ -17,16 +20,16 @@ export type LayoutResult = {
 };
 
 export async function checkLayout(page: Page, opts: LayoutOptions): Promise<LayoutResult> {
-  return page.evaluate(collect, { ...opts, targets: TARGETS });
+  return page.evaluate(collect, { ...opts, targets: TARGETS, mark: MARK });
 }
 
-function collect(o: LayoutOptions & { targets: string }): LayoutResult {
+function collect(o: LayoutOptions & { targets: string; mark: string }): LayoutResult {
   const findings: LayoutFinding[] = [];
   const truncated = new Set<LayoutFindingKind>();
   const counts: Record<string, number> = {};
   const seen = new Set<string>();
 
-  function add(f: LayoutFinding) {
+  function add(f: LayoutFinding, el?: Element) {
     const k = `${f.kind}|${f.sample}`;
     if (seen.has(k)) return;
     counts[f.kind] = (counts[f.kind] ?? 0) + 1;
@@ -36,6 +39,7 @@ function collect(o: LayoutOptions & { targets: string }): LayoutResult {
     }
     seen.add(k);
     findings.push(f);
+    if (o.betaAnnotate && f.severity === "error") el?.setAttribute(o.mark, "");
   }
 
   // Same as in tokens.ts. Functions passed to page.evaluate are serialised, so
@@ -136,7 +140,7 @@ function collect(o: LayoutOptions & { targets: string }): LayoutResult {
           kind: "text-overflow", severity: "error",
           message: `text overflows box  ${el.scrollWidth} > ${el.clientWidth}px`,
           sample: path,
-        });
+        }, el);
       } else if ((ox === "hidden" || ox === "clip") && cs.textOverflow !== "ellipsis") {
         add({
           kind: "text-overflow", severity: "warning",
@@ -169,7 +173,7 @@ function collect(o: LayoutOptions & { targets: string }): LayoutResult {
         kind: "offscreen", severity: pageClips ? "warning" : "error",
         message: `extends past viewport by ${over}px${pageClips ? ", hidden by page overflow-x" : ""}`,
         sample: path,
-      });
+      }, el);
     }
 
     if (el.matches(o.targets) && (rect.width < 24 || rect.height < 24)) {
