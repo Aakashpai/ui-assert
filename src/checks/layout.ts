@@ -27,19 +27,21 @@ function collect(o: LayoutOptions & { targets: string; mark: string }): LayoutRe
   const findings: LayoutFinding[] = [];
   const truncated = new Set<LayoutFindingKind>();
   const counts: Record<string, number> = {};
-  const seen = new Set<string>();
+  const seen = new Map<string, LayoutFinding>();
 
   function add(f: LayoutFinding, el?: Element) {
+    if (o.betaAnnotate && f.severity === "error") el?.setAttribute(o.mark, "");
     const k = `${f.kind}|${f.sample}`;
-    if (seen.has(k)) return;
+    // Element paths are short, so two elements can share one: one line, with a count.
+    const first = seen.get(k);
+    if (first) return void (first.elements = (first.elements ?? 1) + 1);
     counts[f.kind] = (counts[f.kind] ?? 0) + 1;
     if (counts[f.kind]! > 25) {
       truncated.add(f.kind);
       return;
     }
-    seen.add(k);
+    seen.set(k, f);
     findings.push(f);
-    if (o.betaAnnotate && f.severity === "error") el?.setAttribute(o.mark, "");
   }
 
   // Same as in tokens.ts. Functions passed to page.evaluate are serialised, so
@@ -67,8 +69,14 @@ function collect(o: LayoutOptions & { targets: string; mark: string }): LayoutRe
   const scopeEl = document.querySelector(o.scope) as HTMLElement;
   const vw = window.innerWidth;
 
+  // overflow-x on html or body hides what pokes out sideways, and the page
+  // does not scroll to it.
+  const pageClips = [document.documentElement, document.body].some(
+    (e) => getComputedStyle(e).overflowX !== "visible",
+  );
+
   const overflow = (document.scrollingElement?.scrollWidth ?? 0) - vw;
-  if (overflow > 1) {
+  if (overflow > 1 && !pageClips) {
     add({
       kind: "page-overflow", severity: "error",
       message: `horizontal page overflow +${Math.round(overflow)}px`,
@@ -106,16 +114,21 @@ function collect(o: LayoutOptions & { targets: string; mark: string }): LayoutRe
     return cs.visibility !== "hidden" && cs.display !== "none" && cs.opacity !== "0";
   };
 
-  // overflow-x on html or body hides what pokes out sideways, so the page does
-  // not scroll to it. Still worth a look, but it is not a broken layout.
-  const pageClips = [document.documentElement, document.body].some(
-    (e) => getComputedStyle(e).overflowX !== "visible",
-  );
-  const offscreen: Element[] = [];
+  const past = (r: DOMRect) => r.right > vw + 1 || r.left < -1;
+  // What the page clips is lost for good when it is text or a control; a
+  // decorative box that pokes out is only worth a look.
+  // ponytail: reads every descendant's box; fine for the one or two elements that poke out.
+  const cutsContent = (el: Element) =>
+    [el, ...Array.from(el.querySelectorAll("*"))].some(
+      (e) => (hasText(e) || e.matches(o.targets)) && past(e.getBoundingClientRect()),
+    );
+  const offscreen: { el: Element; rect: DOMRect }[] = [];
+  const gone: Element[] = [];
   let elements = 0;
 
-  const everything = scopeEl.querySelectorAll("*");
-  const all = Array.from(everything).slice(0, 5000);
+  // The scope element is checked too, or a scope set to the one element that changed would check nothing.
+  const everything = [scopeEl, ...Array.from(scopeEl.querySelectorAll("*"))];
+  const all = everything.slice(0, 5000);
   for (const el of all) {
     const tag = el.tagName.toLowerCase();
     if (tag === "script" || tag === "style" || tag === "html" || tag === "body") continue;
@@ -124,14 +137,31 @@ function collect(o: LayoutOptions & { targets: string; mark: string }): LayoutRe
     if (rect.width === 0 || rect.height === 0) continue;
     const cs = getComputedStyle(el);
     if (!visible(el, cs)) continue;
-    // Visually hidden on purpose: a 1px clipped box (.sr-only), or parked off
-    // the left or top edge where the page cannot scroll (skip links, closed drawers).
+    // Visually hidden on purpose: a 1px clipped box (.sr-only).
     if (rect.width <= 1 && rect.height <= 1 && (cs.overflowX !== "visible" || cs.clipPath !== "none")) continue;
-    if (rect.right <= 0 || rect.bottom + window.scrollY <= 0) continue;
+    const path = elementPath(el);
+    // Off the left or top edge, where the page cannot scroll. A skip link or
+    // anything hidden from everyone is parked there on purpose; other content
+    // gets one warning for the outermost element.
+    if (rect.right <= 0 || rect.bottom + window.scrollY <= 0) {
+      if (
+        !el.closest(`${o.targets}, [aria-hidden="true"], [inert]`) &&
+        !clippedByAncestor(el) &&
+        !gone.some((p) => p.contains(el))
+      ) {
+        gone.push(el);
+        add({
+          kind: "offscreen", severity: "warning",
+          message: "off the left or top edge, out of reach",
+          sample: path,
+        });
+      }
+      continue;
+    }
     elements++;
 
-    const path = elementPath(el);
-    const text = hasText(el);
+    // An inline box has no width of its own to overflow; Firefox gives it a clientWidth of 0.
+    const text = hasText(el) && cs.display !== "inline";
 
     if (text && el.scrollWidth > el.clientWidth + 1) {
       const ox = cs.overflowX;
@@ -161,29 +191,34 @@ function collect(o: LayoutOptions & { targets: string; mark: string }): LayoutRe
       }
     }
 
-    // One line for the outermost element; its children poke out for the same reason.
+    // One line for the outermost element; its children poke out for the same
+    // reason, unless one of them pokes out further.
     if (
-      (rect.right > vw + 1 || rect.left < -1) &&
+      past(rect) &&
       !clippedByAncestor(el) &&
-      !offscreen.some((p) => p.contains(el))
+      !offscreen.some((p) => p.el.contains(el) && rect.right <= p.rect.right + 1 && rect.left >= p.rect.left - 1)
     ) {
-      offscreen.push(el);
+      offscreen.push({ el, rect });
       const over = Math.round(Math.max(rect.right - vw, -rect.left));
+      const cut = pageClips && cutsContent(el);
+      const note = !pageClips ? "" : cut ? ", text or controls cut off by page overflow-x" : ", hidden by page overflow-x";
       add({
-        kind: "offscreen", severity: pageClips ? "warning" : "error",
-        message: `extends past viewport by ${over}px${pageClips ? ", hidden by page overflow-x" : ""}`,
+        kind: "offscreen", severity: pageClips && !cut ? "warning" : "error",
+        message: `extends past viewport by ${over}px${note}`,
         sample: path,
       }, el);
     }
 
     if (el.matches(o.targets) && (rect.width < 24 || rect.height < 24)) {
       // WCAG 2.5.8 inline exception: a target inside a sentence is sized by its text.
+      // An inline-block one (a button) counts only when it is wide enough, so just
+      // its height is held by the line; a 12x12 close button beside text is not.
       // A link also counts when it only sits beside other text, as it always has here.
       const parent = el.parentElement;
       const inline =
         cs.display.startsWith("inline") &&
         !!parent &&
-        (hasText(parent) ||
+        ((hasText(parent) && (cs.display === "inline" || rect.width >= 24)) ||
           (tag === "a" && (parent.textContent ?? "").trim() !== (el.textContent ?? "").trim()));
       // WCAG 2.5.8 user-agent exception: a checkbox or radio the page has not restyled.
       const type = el.getAttribute("type");

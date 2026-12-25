@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tokens fixture, second page</title>
+<style>
+  :root { --blue: #00f; --bw: 1px; --img: none; --line: #ccc; }
+  /* selectors that are nothing but a pseudo */
+  :focus-visible { outline-color: red; }
+  *:focus { outline-color: navy; }
+  ::selection { background-color: #ff0; }
+  /* a state inside :where(:not()) and beside a class inside :not() */
+  a:where(:not(:hover)) { color: orange; }
+  a:not(.x:hover) { color: red; }
+  /* a variable set by another rule for the same pseudo-element or state */
+  .b::before { --c: var(--blue); content: "x"; }
+  .b::before { color: var(--c); }
+  .h:hover { --x: var(--blue); }
+  .h:hover span { color: var(--x); }
+  /* queries that do not match a 375 wide light run, and one that does */
+  @media (prefers-color-scheme: dark) { :root { --dk: #eee; } .a { color: var(--dk); } }
+  @media (max-width: 100px) { .a { color: var(--tiny); } }
+  @media (min-width: 300px) { .a { background-color: var(--wide-missing); } }
+  /* a literal beside a var() */
+  .sb { border: var(--bw) solid red; }
+  .sg { background: var(--img) #ff0000; }
+  .mixw { color: color-mix(in srgb, var(--line), white); }
+  /* no literal: only var() goes in */
+  .mix { color: color-mix(in srgb, var(--line), var(--line)); }
+  .rel { color: rgb(from var(--line) r g b); }
+  /* set on :root in dark only, so undefined here in light */
+  .d { color: var(--dk); }
+</style>
+</head>
+<body>
+  <main>
+    <h1>ui-assert tokens fixture, second page</h1>
+    <p><a class="x" href="#top">A link</a></p>
+    <p class="b">Before</p>
+    <p class="h">Hover <span>me</span></p>
+    <p class="a">Media</p>
+    <p class="sb">Border</p>
+    <p class="sg">Background</p>
+    <p class="mixw">Mixed with white</p>
+    <p class="mix">Mixed tokens</p>
+    <p class="rel">Relative</p>
+    <p class="d">Dark only</p>
+  </main>
+</body>
+</html>

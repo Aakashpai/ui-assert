@@ -37,6 +37,8 @@ export type LayoutFinding = {
   severity: Severity;
   message: string;
   sample: string;
+  /** How many elements with this path have the problem, set when it is more than one. */
+  elements?: number;
   /** Beta: listed in the baseline file, so left out of the counts and the verdict. */
   known?: true;
 };

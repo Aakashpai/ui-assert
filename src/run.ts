@@ -65,7 +65,8 @@ export async function runAll(options: RunOptions): Promise<Report[]> {
     );
   });
 
-  const urls = [...new Set([o.url, ...o.urls])];
+  // localhost:5173/page is what people type; a browser would read "localhost:" as a scheme.
+  const urls = [...new Set([o.url, ...o.urls].map((u) => (/^[\w.-]+(:\d+)?([/?#].*)?$/.test(u) ? `http://${u}` : u)))];
   const reports: Report[] = [];
   try {
     for (const [i, url] of urls.entries()) {
@@ -96,7 +97,11 @@ async function check(browser: Browser, o: Options, out: string, prefix: string):
 
   // Reduced motion from the first paint, so intro animations are not caught half way.
   const context = await browser
-    .newContext({ reducedMotion: "reduce", storageState: o.storageState, extraHTTPHeaders: o.headers })
+    .newContext({
+      reducedMotion: "reduce", storageState: o.storageState, extraHTTPHeaders: o.headers,
+      // The first viewport from the start, so the page loads and is scrolled through at a size that was asked for.
+      viewport: size(o.viewports[0]!),
+    })
     .catch((err: Error) => {
       if (!/storage state/i.test(err.message)) throw err;
       throw new Error(`could not read the storage state file ${o.storageState}`);
@@ -147,9 +152,8 @@ async function check(browser: Browser, o: Options, out: string, prefix: string):
     let outMade = false;
 
     for (const viewport of o.viewports) {
-      const [w, h] = viewport.split("x").map(Number);
       for (const scheme of o.schemes) {
-        await page.setViewportSize({ width: w ?? 1280, height: h ?? 800 });
+        await page.setViewportSize(size(viewport));
         await page.emulateMedia({ colorScheme: scheme as (typeof SCHEMES)[number] });
         if (o.themeAttr) {
           await page.evaluate(
@@ -226,7 +230,12 @@ function* keyed(report: Report): Generator<[{ known?: true }, string[]]> {
     yield [f, [`${page}|tokens|${f.kind}|${f.property}|${f.value}|${f.selector}`]];
   }
   for (const c of report.layout?.cells ?? []) {
-    for (const f of c.findings) yield [f, [`${page}|layout|${f.kind}|${f.sample}`]];
+    // The viewport is in the key, so a known finding that spreads to another size is new.
+    // One key per element with the same path, so one more element failing there is new too.
+    for (const f of c.findings) {
+      const k = `${page}|layout|${c.viewport}|${f.kind}|${f.sample}`;
+      yield [f, Array.from({ length: f.elements ?? 1 }, (_, i) => (i ? `${k}|${i + 1}` : k))];
+    }
   }
   for (const c of report.a11y?.cells ?? []) {
     for (const v of c.violations) yield [v, v.targets.map((t) => `${page}|a11y|${v.id}|${t}`)];
@@ -242,6 +251,7 @@ async function readBaseline(file: string): Promise<Set<string>> {
   }
   try {
     const { keys } = JSON.parse(text) as { keys: string[] };
+    if (!Array.isArray(keys) || keys.some((k) => typeof k !== "string")) throw new Error("no keys");
     return new Set(keys);
   } catch {
     throw new Error(`the baseline file ${file} is not one this version wrote; write it again with --update-baseline`);
@@ -264,6 +274,11 @@ async function applyBaseline(reports: Report[], file: string, known?: Set<string
     if (keys.length && keys.every((k) => known.has(k))) finding.known = true;
   }
 }
+
+const size = (viewport: string) => {
+  const [w, h] = viewport.split("x").map(Number);
+  return { width: w ?? 1280, height: h ?? 800 };
+};
 
 const SCHEMES = ["light", "dark", "no-preference"] as const;
 export const BROWSERS = ["chromium", "firefox", "webkit"];
@@ -353,17 +368,27 @@ function selectorProblem(o: { scope: string; ignore: string[] }): string | null 
 }
 
 // Content that fades in as it scrolls into view is invisible until then, and
-// invisible elements are not checked. One pass down the page, then back to the top.
+// invisible elements are not checked. One pass down the page and down each
+// container that scrolls inside it, then back to the top.
 async function scrollThrough(page: Page) {
   await page.evaluate(async () => {
     const frame = () => new Promise((r) => requestAnimationFrame(r));
     // ponytail: stops after 100 screens, so an endless feed is only checked that far down.
-    for (let y = 0, i = 0; y < document.documentElement.scrollHeight && i < 100; y += window.innerHeight, i++) {
-      window.scrollTo({ top: y, behavior: "instant" });
-      await frame();
-      await frame();
-    }
-    window.scrollTo({ top: 0, behavior: "instant" });
+    const through = async (el: Element) => {
+      for (let y = 0, i = 0; y < el.scrollHeight && i < 100; y += el.clientHeight || 1, i++) {
+        el.scrollTo({ top: y, behavior: "instant" });
+        await frame();
+        await frame();
+      }
+      el.scrollTo({ top: 0, behavior: "instant" });
+    };
+    const root = document.scrollingElement ?? document.documentElement;
+    await through(root);
+    // ponytail: the first 20 scrolling containers; content that hides again when scrolled away stays unchecked.
+    const inner = Array.from(document.querySelectorAll("body *")).filter(
+      (el) => /auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1,
+    );
+    for (const el of inner.slice(0, 20)) await through(el);
     await frame();
   });
 }
@@ -391,6 +416,8 @@ function summarise(report: Report, failOn: Report["summary"]["failOn"]) {
   const seen = new Map<string, { severity: "error" | "warning"; known: boolean }>();
   const note = (k: string, f: { severity: "error" | "warning"; known?: true }) => {
     const entry = seen.get(k) ?? { severity: f.severity, known: true };
+    // The worst one counts: clipped at one viewport and overflowing at another is an error.
+    if (f.severity === "error") entry.severity = "error";
     entry.known &&= !!f.known;
     seen.set(k, entry);
   };

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>clip fixture</title>
+<script>
+  // clip.html?body or clip.html?both: where overflow-x: hidden is written
+  document.documentElement.className = location.search.slice(1);
+</script>
+<style>
+  .body body, .both, .both body { overflow-x: hidden; }
+  table { width: 900px; }
+  td { width: 300px; }
+</style>
+</head>
+<body>
+  <main>
+    <h1>ui-assert clip fixture</h1>
+    <table>
+      <tr><td>One</td><td>Two</td><td><button type="button">Buy</button></td></tr>
+    </table>
+  </main>
+</body>
+</html>

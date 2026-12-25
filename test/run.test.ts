@@ -341,7 +341,7 @@ describe("beta: baseline", () => {
 
   it("writes the findings as keys with no origin and no pixel numbers", () => {
     const { keys } = JSON.parse(readFileSync(file, "utf8")) as { keys: string[] };
-    expect(keys).toContain("/bad.html|layout|text-overflow|body > main > div.nowrap");
+    expect(keys).toContain("/bad.html|layout|375x812|text-overflow|body > main > div.nowrap");
     expect(keys).toContain("/bad.html|a11y|image-alt|img");
     expect(keys.filter((k) => k.includes(origin) || /\|layout\|.*\d+px/.test(k))).toEqual([]);
     expect(written.summary).toMatchObject({ errors: 0, warnings: 0, passed: true });
@@ -374,10 +374,12 @@ describe("beta: baseline", () => {
     await expect(run({ url: `${origin}/bad.html`, ...one, baseline: join(dir, "nope.json") })).rejects.toThrow(
       `could not read the baseline file ${join(dir, "nope.json")}; write it with --update-baseline`,
     );
-    writeFileSync(join(dir, "other.json"), "[1]");
-    await expect(run({ url: `${origin}/bad.html`, ...one, baseline: join(dir, "other.json") })).rejects.toThrow(
-      "is not one this version wrote",
-    );
+    for (const text of ["[1]", '{"foo":1}', '{"keys":[1]}']) {
+      writeFileSync(join(dir, "other.json"), text);
+      await expect(run({ url: `${origin}/bad.html`, ...one, baseline: join(dir, "other.json") })).rejects.toThrow(
+        "is not one this version wrote",
+      );
+    }
     await expect(run({ url: `${origin}/bad.html`, ...one, updateBaseline: true })).rejects.toThrow(
       "updateBaseline needs a baseline file to write",
     );
@@ -561,5 +563,157 @@ describe("formatText", () => {
     expect(text).toContain("layout    ok");
     expect(text).toContain("a11y      ok");
     expect(text.trim().endsWith("PASS")).toBe(true);
+  });
+});
+
+describe("review fixes", () => {
+  const one = { viewports: ["375x812"], schemes: ["light"], out: OUT };
+  const layoutOnly = { ...one, tokens: false, a11y: false };
+  const findings = (r: Report) => r.layout!.cells.flatMap((c) => c.findings);
+  const of = (r: Report, kind: string) => findings(r).filter((f) => f.kind === kind);
+
+  it("counts and prints the worst severity of a finding, whatever the viewport order", async () => {
+    for (const viewports of [["375x812", "1280x800"], ["1280x800", "375x812"]]) {
+      const r = await run({ url: `${origin}/severity.html`, ...layoutOnly, viewports });
+      expect(r.summary).toMatchObject({ errors: 1, warnings: 0, passed: false });
+      expect(formatText(r)).toMatch(/\[all cells\] +error +text overflows box/);
+    }
+  });
+
+  describe("tokens, second page", () => {
+    let r: Report;
+    beforeAll(async () => {
+      r = await run({ url: `${origin}/tokens-more.html`, ...one, layout: false, a11y: false });
+    });
+    const hard = () => tokenKinds(r, "hardcoded").map((f) => f.selector);
+
+    it("checks rules whose selector is only a pseudo", () => {
+      expect(hard()).toEqual(expect.arrayContaining([":focus-visible", ":focus", "::selection"]));
+      expect(r.tokens!.unmatchedRules).toBe(0);
+    });
+
+    it("checks a state inside :where(:not()) and beside a class inside :not()", () => {
+      expect(hard()).toEqual(expect.arrayContaining(["a:where(:not(:hover))", "a:not(.x:hover)"]));
+    });
+
+    it("accepts a variable set by another rule for the same pseudo-element or state", () => {
+      expect(r.tokens!.findings.filter((f) => f.token === "--c" || f.token === "--x")).toEqual([]);
+    });
+
+    it("reports an undefined token inside a media query only where the query matches", async () => {
+      expect(tokenKinds(r, "undefined-token").map((f) => f.token)).toEqual(["--wide-missing", "--dk"]);
+      const dark = await run({
+        url: `${origin}/tokens-more.html`, ...one, schemes: ["dark"], layout: false, a11y: false,
+      });
+      expect(tokenKinds(dark, "undefined-token").map((f) => f.token)).toEqual(["--wide-missing"]);
+    });
+
+    it("reports a literal colour written beside a var()", () => {
+      const lit = tokenKinds(r, "hardcoded").filter((f) => /^\.(sb|sg|mix|mixw|rel)$/.test(f.selector));
+      expect(lit.map((f) => [f.selector, f.property])).toEqual([
+        [".sb", "border"], [".sg", "background"], [".mixw", "color"],
+      ]);
+    });
+  });
+
+  describe("layout, second page", () => {
+    let r: Report;
+    beforeAll(async () => {
+      r = await run({ url: `${origin}/layout-more.html`, ...layoutOnly });
+    });
+
+    it("reports a small button or restyled checkbox that only sits beside text", () => {
+      expect(of(r, "target-size").map((f) => f.sample)).toEqual([
+        "body > main > p.chip > button.x",
+        "body > main > label.terms > input.box",
+      ]);
+    });
+
+    it("warns about content parked off the left edge that is not a link or hidden from everyone", () => {
+      expect(of(r, "offscreen")).toMatchObject([
+        { severity: "warning", sample: "body > main > h2.lost" },
+        { severity: "warning", sample: "body > main > nav.lost" },
+      ]);
+      expect(of(r, "offscreen")[0]!.message).toBe("off the left or top edge, out of reach");
+    });
+
+    it("checks the scope element itself", async () => {
+      const url = `${origin}/layout-more.html`;
+      const price = await run({ url, ...layoutOnly, scope: ".price" });
+      expect(of(price, "text-overflow").map((f) => f.sample)).toEqual(["body > main > p.price"]);
+      expect(price.summary.passed).toBe(false);
+      const button = await run({ url, ...layoutOnly, scope: ".x" });
+      expect(of(button, "target-size")).toHaveLength(1);
+    });
+
+    it("finds the same text overflow in firefox, and none on inline elements", async () => {
+      const fx = await run({ url: `${origin}/layout-more.html`, ...layoutOnly, browser: "firefox" });
+      expect(of(fx, "text-overflow").map((f) => f.sample)).toEqual(of(r, "text-overflow").map((f) => f.sample));
+      expect(of(fx, "text-overflow").map((f) => f.sample)).toEqual(["body > main > p.price"]);
+    });
+  });
+
+  it("reports a child that pokes out further than its off-screen parent", async () => {
+    const r = await run({ url: `${origin}/wide.html`, ...layoutOnly });
+    expect(of(r, "offscreen").map((f) => [f.message, f.sample])).toEqual([
+      ["extends past viewport by 10px", "body > div.p"],
+      ["extends past viewport by 500px", "body > div.p > div.c"],
+    ]);
+  });
+
+  it("gives the same verdict wherever the page writes overflow-x: hidden", async () => {
+    const body = await run({ url: `${origin}/clip.html?body`, ...layoutOnly });
+    const both = await run({ url: `${origin}/clip.html?both`, ...layoutOnly });
+    expect(findings(body)).toEqual(findings(both));
+    expect(of(body, "page-overflow")).toEqual([]);
+    expect(of(body, "offscreen")).toMatchObject([{ severity: "error", sample: "body > main > table" }]);
+    expect(of(body, "offscreen")[0]!.message).toMatch(/^extends past viewport by \d+px, text or controls cut off by page overflow-x$/);
+    expect(both.summary.passed).toBe(false);
+  });
+
+  it("checks content revealed by scrolling a container inside the page", async () => {
+    const r = await run({ url: `${origin}/scroll-inner.html`, ...layoutOnly });
+    expect(of(r, "text-overflow").map((f) => f.sample)).toEqual(["body > main > div.reveal.in > p.w"]);
+  });
+
+  it("restricts the a11y check to the scope too", async () => {
+    const r = await run({ url: `${origin}/bad.html`, ...one, scope: "h1.title", tokens: false, layout: false });
+    expect(a11yIds(r)).not.toContain("image-alt");
+  });
+
+  it("takes a URL with no scheme as http, not as a redirect", async () => {
+    const r = await run({ url: `${origin.replace("http://", "")}/good.html`, ...one });
+    expect(r.url).toBe(`${origin}/good.html`);
+    expect(r.finalUrl).toBeUndefined();
+  });
+
+  describe("beta: baseline, same path twice", () => {
+    let dir: string;
+    let file: string;
+    const url = () => `${origin}/dup.html`;
+    beforeAll(async () => {
+      dir = mkdtempSync(join(tmpdir(), "ui-assert-"));
+      file = join(dir, "baseline.json");
+      await run({ url: url(), ...layoutOnly, baseline: file, updateBaseline: true });
+    });
+    afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+    it("fails when a second element with a known path starts failing, and says how many", async () => {
+      const r = await run({ url: url(), ...layoutOnly, schemes: ["dark"], baseline: file });
+      expect(r.summary).toMatchObject({ errors: 1, passed: false, known: 0 });
+      expect(formatText(r)).toContain("body > main > div.card > p.w  (2 elements)");
+    });
+
+    it("fails when a known finding shows up at a viewport the file does not have", async () => {
+      const r = await run({ url: url(), ...layoutOnly, viewports: ["1280x800"], baseline: file });
+      expect(r.summary).toMatchObject({ errors: 1, passed: false, known: 0 });
+    });
+
+    it("still passes when fewer elements fail than the file lists", async () => {
+      const two = join(dir, "two.json");
+      await run({ url: url(), ...layoutOnly, schemes: ["dark"], baseline: two, updateBaseline: true });
+      const r = await run({ url: url(), ...layoutOnly, baseline: two });
+      expect(r.summary).toMatchObject({ errors: 0, passed: true, known: 1 });
+    });
   });
 });

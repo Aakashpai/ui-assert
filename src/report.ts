@@ -115,6 +115,8 @@ function layoutSection(layout: NonNullable<Report["layout"]>): string[] {
       // No message in the key: its pixel numbers change with the viewport, the problem does not.
       const k = `${f.kind}|${f.sample}`;
       const entry = merged.get(k) ?? { cells: [], f };
+      // The line shows the worst case: an error at one viewport beats a warning at another.
+      if (f.severity === "error" && entry.f.severity !== "error") entry.f = f;
       entry.cells.push(cell);
       merged.set(k, entry);
     }
@@ -133,7 +135,7 @@ function layoutSection(layout: NonNullable<Report["layout"]>): string[] {
   const lines = [head];
   for (const { cells, f } of merged.values()) {
     lines.push(
-      `  ${pad(`[${where(cells, layout.cells)}]`, 30)} ${pad(f.severity, 8)} ${pad(f.message, 44)} ${f.sample}`.trimEnd(),
+      `  ${pad(`[${where(cells, layout.cells)}]`, 30)} ${pad(f.severity, 8)} ${pad(f.message, 44)} ${f.sample}${f.elements ? `  (${f.elements} elements)` : ""}`.trimEnd(),
     );
   }
   lines.push(...notes);
@@ -151,6 +153,7 @@ function a11ySection(a11y: NonNullable<Report["a11y"]>): string[] {
   for (const cell of a11y.cells) {
     for (const v of cell.violations.filter((x) => !x.known)) {
       const entry = merged.get(v.id) ?? { cells: [], v };
+      if (v.severity === "error" && entry.v.severity !== "error") entry.v = v;
       entry.cells.push(cell);
       merged.set(v.id, entry);
     }

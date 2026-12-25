@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>layout fixture, second page</title>
+<style>
+  .x, .box { width: 12px; height: 12px; padding: 0; border: 0; }
+  .box { appearance: none; }
+  .lost { position: absolute; left: -400px; width: 300px; }
+  .price { width: 60px; white-space: nowrap; }
+</style>
+</head>
+<body>
+  <main>
+    <h1>ui-assert layout fixture, second page</h1>
+    <p class="chip">Filter: red <button class="x" type="button" aria-label="Remove filter">x</button></p>
+    <label class="terms"><input class="box" type="checkbox"> Accept terms</label>
+    <h2 class="lost">Lost heading</h2>
+    <nav class="lost" aria-label="Lost"><a href="#top">Home</a></nav>
+    <p>Some <span class="plain">inline text</span> in a sentence.</p>
+    <p class="price">A price that does not fit</p>
+  </main>
+</body>
+</html>

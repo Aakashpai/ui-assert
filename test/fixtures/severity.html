@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>severity fixture</title>
+<style>
+  /* clipped (a warning) on a phone, overflowing (an error) on a desktop */
+  .t { width: 100px; white-space: nowrap; }
+  @media (max-width: 500px) { .t { overflow-x: hidden; } }
+</style>
+</head>
+<body>
+  <main>
+    <h1>ui-assert severity fixture</h1>
+    <p class="t">Supercalifragilisticexpialidocious-and-then-some-more-letters</p>
+  </main>
+</body>
+</html>

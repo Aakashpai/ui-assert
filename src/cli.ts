@@ -14,7 +14,7 @@ import {
 const USAGE = `ui-assert <url> [options]
 ui-assert install [browser]   download the browser this version needs (default chromium)
 
-  --scope <selector>        restrict tokens + layout checks to a subtree (default: body)
+  --scope <selector>        restrict every check to a subtree (default: body)
   --viewports <list>        default ${DEFAULT_VIEWPORTS.join(",")}
   --schemes <list>          light, dark, no-preference (default ${DEFAULT_SCHEMES.join(",")})
   --theme-attr <name>       also set this attribute on <html> to the scheme name

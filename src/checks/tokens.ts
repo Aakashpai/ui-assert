@@ -54,6 +54,8 @@ function collect(o: TokensOptions): TokensResult {
     "currentcolor", "transparent", "none", "auto",
   ]);
   const FUNCS = /\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\s*\(/i;
+  const NUMERIC = /\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(\s*[-+.\d]/i;
+  const VAR = /var\((?:[^()]|\([^()]*\))*\)/g;
   const HEX = /#[0-9a-f]{3,8}\b/i;
   // Fully transparent is the absence of a colour (what `transparent` compiles to), not a value a token should own.
   const CLEAR = /^(rgba?\(\s*0[\s,]+0[\s,]+0\s*[,/]\s*0(\.0+)?%?\s*\)|#0{4}(0{4})?)$/;
@@ -90,7 +92,7 @@ function collect(o: TokensOptions): TokensResult {
   // ponytail: the allow-list is 0, percentages and up to 1px; pill radii (999px),
   // em sizes and calc() terms are reported too. Tune it on real apps before this leaves beta.
   function isSize(value: string): boolean {
-    const rest = value.replace(/var\((?:[^()]|\([^()]*\))*\)/g, "");
+    const rest = value.replace(VAR, "");
     for (const [, n, unit] of rest.matchAll(/(-?\d*\.?\d+)([a-z]+)/gi)) {
       const size = Math.abs(Number(n));
       if (size > 0 && !(unit!.toLowerCase() === "px" && size <= 1)) return true;
@@ -129,11 +131,19 @@ function collect(o: TokensOptions): TokensResult {
 
   // querySelectorAll can't match ::before or :hover, so match on a stripped
   // selector to find the elements the rule applies to, and report the original.
+  const STATE = /:(hover|active|focus|focus-visible|focus-within|visited|link|target|checked|disabled|enabled|indeterminate|placeholder-shown|autofill|user-invalid|user-valid)(?![\w-])/gi;
+
   function matchable(sel: string): string {
     return sel
       .replace(/::[a-z-]+(\([^)]*\))?/gi, "")
+      // :not(.x:hover) holds for every element at rest, so that argument goes whole.
+      .replace(/:not\(([^()]*)\)/gi, (all: string, list: string) => {
+        const args = list.split(",");
+        const kept = args.filter((a) => a.search(STATE) < 0);
+        return kept.length === args.length ? all : kept.length ? `:not(${kept.join(",")})` : "";
+      })
       .replace(
-        /:(hover|active|focus|focus-visible|focus-within|visited|link|target|checked|disabled|enabled|indeterminate|placeholder-shown|autofill|user-invalid|user-valid)(?![\w-])/gi,
+        STATE,
         (state: string, _name: string, at: number, all: string) => {
           // A state that is a whole argument of :is()/:has()/:not() can't just
           // go, the empty argument would not parse; "any element" stands in.
@@ -145,26 +155,68 @@ function collect(o: TokensOptions): TokensResult {
       )
       // :not(:hover) is every element at rest, :not(*) would be none of them.
       .replace(/:not\(\s*\*(\s*,\s*\*)*\s*\)/gi, "")
+      // What is left empty stood for any element: :where() after :where(:not(:hover)),
+      // or the whole selector when it was only ::selection or :focus-visible.
+      .replace(/([(,])\s*(?=[),])/g, "$1*")
       .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
+      .map((s) => s.trim() || "*")
       .join(", ");
   }
 
   let unmatchedRules = 0;
 
-  function match(sel: string): Element[] {
+  // Throws when the browser cannot parse what matchable() left.
+  function find(sel: string): Element[] {
     const m = matchable(sel);
-    if (!m) return [];
+    return [
+      ...roots.filter((e) => e.matches(m)),
+      ...Array.from(scopeEl.querySelectorAll(m)),
+    ].filter((e) => !isIgnored(e));
+  }
+
+  function match(sel: string): Element[] {
     try {
-      return [
-        ...roots.filter((e) => e.matches(m)),
-        ...Array.from(scopeEl.querySelectorAll(m)),
-      ].filter((e) => !isIgnored(e));
+      return find(sel);
     } catch {
       unmatchedRules++;
       return [];
     }
+  }
+
+  // Variables set by a ::before or :hover rule never show in the computed style
+  // of the element at rest, so they are collected here: name -> the elements
+  // such a rule applies to.
+  const stateVars = new Map<string, Set<Element>>();
+  function collectStateVars(rules: CSSRuleList) {
+    for (const rule of Array.from(rules)) {
+      const nested = (rule as CSSGroupingRule).cssRules;
+      if (nested) collectStateVars(nested);
+      const { style, selectorText } = rule as CSSStyleRule;
+      if (!style || typeof selectorText !== "string") continue;
+      if (!selectorText.includes("::") && selectorText.search(STATE) < 0) continue;
+      const names = Array.from(style).filter((n) => n.startsWith("--"));
+      if (!names.length) continue;
+      let els: Element[] = [];
+      try {
+        els = find(selectorText);
+      } catch {
+        // counted as not checked when walk() gets to it
+      }
+      for (const name of names) {
+        const set = stateVars.get(name) ?? new Set<Element>();
+        els.forEach((e) => set.add(e));
+        stateVars.set(name, set);
+      }
+    }
+  }
+  // ponytail: lenient on purpose. A variable set on :hover and used at rest by
+  // the same element or one inside it is taken as defined; a false error is worse.
+  function setByState(el: Element, name: string): boolean {
+    const set = stateVars.get(name);
+    for (let cur: Element | null = el; set && cur; cur = cur.parentElement) {
+      if (set.has(cur)) return true;
+    }
+    return false;
   }
 
   // What a property is set to in one rule or style attribute, and under which
@@ -209,10 +261,14 @@ function collect(o: TokensOptions): TokensResult {
   }
 
   function isLiteral(value: string): boolean {
+    // What is written beside a var() is looked at too: border: var(--w) solid red.
+    const mixed = value.includes("var(");
     // url(#fade) is a reference to a gradient or pattern, not a colour.
-    const v = value.replace(/url\([^)]*\)/gi, "").trim().toLowerCase();
+    const v = value.replace(VAR, "").replace(/url\([^)]*\)/gi, "").trim().toLowerCase();
     if (!v || KEYWORDS.has(v) || CLEAR.test(v)) return false;
-    if (HEX.test(v) || FUNCS.test(v)) return true;
+    // With its var() taken out, rgb(var(--ink) / 50%), color-mix() or rgb(from ...)
+    // is not a colour of its own; only a function that starts with a number is.
+    if (HEX.test(v) || (mixed ? NUMERIC.test(v) : FUNCS.test(v))) return true;
     return v.split(/[\s,()/]+/).some((w) => NAMED.has(w));
   }
 
@@ -233,8 +289,10 @@ function collect(o: TokensOptions): TokensResult {
     findings.push(f);
   }
 
+  // live is false inside a media query that does not match right now: what a
+  // variable resolves to there cannot be read off the page.
   function reportVars(
-    value: string, prop: string, selector: string, els: Element[], style: CSSStyleDeclaration,
+    value: string, prop: string, selector: string, els: Element[], style: CSSStyleDeclaration, live = true,
   ) {
     for (const ref of varRefs(value)) {
       // Set in this same rule, so defined wherever the rule applies. Reading it
@@ -247,8 +305,9 @@ function collect(o: TokensOptions): TokensResult {
         });
         continue; // already flagged; an undefined-token line on top is just noise
       }
+      if (!live) continue;
       const undef = els.filter(
-        (el) => getComputedStyle(el).getPropertyValue(ref.name).trim() === "",
+        (el) => getComputedStyle(el).getPropertyValue(ref.name).trim() === "" && !setByState(el, ref.name),
       );
       if (!undef.length) continue;
       add(
@@ -290,10 +349,11 @@ function collect(o: TokensOptions): TokensResult {
     return href.includes("node_modules") || vite.includes("node_modules");
   }
 
-  function walk(rules: CSSRuleList) {
+  function walk(rules: CSSRuleList, live = true) {
     for (const rule of Array.from(rules)) {
       const nested = (rule as CSSGroupingRule).cssRules;
-      if (nested) walk(nested);
+      const media = (rule as CSSMediaRule).media;
+      if (nested) walk(nested, live && (!media || matchMedia(media.mediaText).matches));
       const style = (rule as CSSStyleRule).style;
       const selectorText = (rule as CSSStyleRule).selectorText;
       if (!style || typeof selectorText !== "string") continue;
@@ -305,8 +365,8 @@ function collect(o: TokensOptions): TokensResult {
         if (!value) continue;
         if (els === null) els = match(selectorText);
         if (!els.length) break;
-        if (value.includes("var(")) reportVars(value, prop, selectorText, els, style);
-        else if (isLiteral(value)) {
+        if (value.includes("var(")) reportVars(value, prop, selectorText, els, style, live);
+        if (isLiteral(value)) {
           add({
             kind: "hardcoded",
             severity: o.strictTokens ? "error" : "warning",
@@ -315,6 +375,14 @@ function collect(o: TokensOptions): TokensResult {
           });
         }
       }
+    }
+  }
+
+  for (const sheet of Array.from(document.styleSheets)) {
+    try {
+      collectStateVars(sheet.cssRules);
+    } catch {
+      // cross-origin sheet, counted below
     }
   }
 
@@ -340,7 +408,7 @@ function collect(o: TokensOptions): TokensResult {
       if (!value) continue;
       const selector = `${elementPath(el)} [style]`;
       if (value.includes("var(")) reportVars(value, prop, selector, [el], style);
-      else if (isLiteral(value)) {
+      if (isLiteral(value)) {
         add({
           kind: "hardcoded",
           severity: o.strictTokens ? "error" : "warning",

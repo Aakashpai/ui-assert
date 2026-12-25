@@ -5,7 +5,7 @@ export const OPTIONS = {
   scope: z
     .string()
     .optional()
-    .describe("restrict tokens + layout checks to a subtree (default: body)"),
+    .describe("restrict every check to a subtree (default: body)"),
   viewports: z
     .array(z.string().regex(/^\d+x\d+$/, "expected WxH, e.g. 1280x800"))
     .optional()
