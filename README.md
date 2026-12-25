@@ -2,134 +2,104 @@
 
 [![npm](https://img.shields.io/npm/v/ui-assert)](https://www.npmjs.com/package/ui-assert)
 
-<img src="docs/demo.png" alt="ui-assert output for a page with an undefined token, hard-coded colours, horizontal overflow, a tiny tap target and a missing alt text" width="100%" />
+`ui-assert` opens a page you are already serving in a real browser, at three viewport sizes in light and dark, and prints a short text verdict on its design tokens, layout and accessibility. It exits 0, 1 or 2, so a script, a CI job or a coding agent can act on the result.
 
-Point it at a running page and it tells you, in a few lines of text, whether the UI is actually right: which colours bypass your design tokens, which tokens are referenced but never defined, what overflows or gets clipped at each viewport, which tap targets are too small, and what axe finds. It exits non-zero when something is wrong.
+<img src="https://raw.githubusercontent.com/Aakashpai/ui-assert/main/docs/demo.png" alt="ui-assert output for a page with an undefined token, hard-coded colours, horizontal overflow, a tiny tap target and a missing alt text" width="100%" />
 
-It exists because coding agents can build UI but can't prove it. Screenshots cost a fortune in tokens and still leave the agent guessing, linters never see the rendered page, and pixel diffs say *that* something changed, not *what's wrong*. `ui-assert` gives an agent, a CI job, or a person one call that answers "is this fine?" with reasons.
-
-```
-$ npx ui-assert http://localhost:5173/settings
-
-ui-assert http://localhost:5173/settings  chromium  3 viewports x light,dark  (4.8s)
-
-tokens    1 error, 2 warnings   (412 rules inspected, 0 sheets skipped)
-  error    undefined token --surface-primary    background-color   .Card_root_x1   4 elements
-  warning  hardcoded rgb(255, 0, 0)             color              .danger         1 element
-  warning  hardcoded rgb(1, 2, 3)               background-color   body > main > p [style]  1 element
-
-layout    2 errors, 1 warning
-  [375x812 light, 375x812 dark]  error    horizontal page overflow +107px   document   ui-assert-out/375x812-light.png
-  [all cells]                    error    text overflows box  466 > 200px   main > div.Row > h2.Title
-  [all cells]                    warning  target 16x16 smaller than 24x24   button.IconBtn
-
-a11y      1 error
-  [all cells]   critical  image-alt   1 node   img   https://dequeuniversity.com/rules/axe/4.13/image-alt
-
-FAIL  4 errors, 3 warnings
-```
-
-Only problems are listed. A clean page prints three `ok` lines and `PASS`.
-
-## Install
+This is a run against [docs/demo/broken.html](docs/demo/broken.html), a small page in this repository:
 
 ```
-npm i -D ui-assert
-npx playwright install chromium
+$ npx ui-assert http://127.0.0.1:8123/broken.html --out /tmp/ui-assert-out
+
+ui-assert http://127.0.0.1:8123/broken.html  chromium  3 viewports x light,dark  (4.8s)
+
+tokens    1 error, 1 warning   (9 rules inspected, 0 sheets skipped)
+  warning  hardcoded rgb(194, 24, 91)           color                  .badge                   1 element
+  error    undefined token --surface            background-color       .card                    1 element
+
+layout    3 errors, 1 warning   (20 elements checked)
+  [375x812]                      error    horizontal page overflow +161px              document
+  [all cells]                    error    text overflows box  318 > 180px              body > main > div.card > p.price
+  [all cells]                    warning  target 16x16 smaller than 24x24              body > main > div.card > button.close
+  [375x812]                      error    extends past viewport by 161px               body > main > table.compare
+  screenshots in /tmp/ui-assert-out: 375x812-light.png, 375x812-dark.png, 768x1024-light.png, 768x1024-dark.png, 1280x800-light.png, 1280x800-dark.png
+
+a11y      1 error   (contrast not measured on 1 element)
+  [all cells]                    critical  image-alt            1 node   img                  Images must have alternative text  https://dequeuniversity.com/rules/axe/4.14/image-alt
+
+FAIL  5 errors, 2 warnings
 ```
 
-Node 20 or newer. Chromium is the default browser; `--browser firefox` and `--browser webkit` work if you've installed them.
+- **tokens**: a token that is used but not defined in one theme (here `--surface` has no value in dark), and colours written as literals.
+- **layout**: page overflow, text that overflows or is clipped, and tap targets under 24x24, at every viewport and colour scheme.
+- **a11y**: axe-core, run once per viewport and scheme on your machine. No account is needed.
 
-## What it checks
+Static linters such as stylelint read your source and catch literal colours and unknown custom properties there. ui-assert reports what the browser resolved, so it also catches a token that is defined in one theme or one subtree and missing in another. The two work together.
 
-**tokens.** It walks the stylesheets the page actually loaded and looks at the colour properties of every rule that applies to at least one element on screen. A value written as `var(--something)` is token-derived; a literal (`#fff`, `rgb(...)`, `white`, a gradient) is reported as hardcoded. Then, for every token that's referenced, it reads the computed value off the matching elements. If it comes back empty the token was never defined for that element in that theme. Browsers drop invalid custom properties silently, so the component just inherits something and looks almost right. No static tool can catch this; it needs the rendered page.
-
-Inline `style` attributes get the same treatment. Stylesheets from `node_modules` are skipped unless you ask for them.
-
-**layout.** For each viewport and colour scheme: horizontal page overflow, text that overflows its box or is clipped without an ellipsis, content clipped vertically, elements that extend past the viewport edge, and interactive targets smaller than 24×24 CSS pixels (WCAG 2.2, 2.5.8). Cells with errors get a screenshot in `ui-assert-out/`; cells that pass don't.
-
-**a11y.** axe-core through `@axe-core/playwright`, once per cell, because contrast changes between light and dark. Critical and serious impacts are errors, moderate and minor are warnings.
-
-Findings that repeat across cells are collapsed to one line that says where they happened, and the summary counts distinct problems, not problem × cell.
-
-## Options
+## Quick start
 
 ```
-ui-assert <url> [options]
-
-  --scope <selector>        restrict tokens + layout checks to a subtree (default: body)
-  --viewports <list>        default 375x812,768x1024,1280x800
-  --schemes <list>          default light,dark
-  --theme-attr <name>       also set this attribute on <html> to the scheme name,
-                            for apps that switch theme with e.g. data-theme="dark"
-  --browser <name>          chromium (default) | firefox | webkit
-  --wait <selector|ms>      after load, wait for a selector or extra ms (default 250)
-  --token-prefix=<str>      only custom properties with this prefix count as tokens;
-                            any other var() is reported. Use the = form, since the
-                            value starts with dashes: --token-prefix=--ds-
-  --props <list>            CSS properties the tokens check inspects
-  --ignore <selectors>      comma-separated selectors skipped in all checks
-  --include-third-party     also inspect node_modules stylesheets
-  --strict-tokens           hardcoded colours are errors instead of warnings
-  --no-tokens --no-layout --no-a11y
-  --json                    JSON report to stdout
-  --out <dir>               failing-cell screenshots (default ./ui-assert-out)
-  --fail-on error|warning|none   (default error)
-  --config <path>           JSON file with the same options in camelCase
+npm i -D ui-assert        # or: yarn add -D ui-assert
+npx ui-assert install     # downloads the Chromium build this version needs
+npx ui-assert http://localhost:5173/
 ```
 
-Flags that pile up are better kept in a `ui-assert.config.json` next to your `package.json`; it's read automatically, and anything you pass on the command line still wins:
+Node 22.12 or newer. The page must already be served: a dev server, a preview build or a Storybook story URL all work. A clean page prints three `ok` lines and `PASS`. This is [docs/demo/fixed.html](docs/demo/fixed.html):
 
-```json
-{
-  "url": "http://localhost:5173/",
-  "scope": "main",
-  "themeAttr": "data-theme",
-  "ignore": ["[data-agentation-root]"],
-  "tokenPrefix": "--",
-  "failOn": "warning"
-}
+```
+ui-assert http://127.0.0.1:8123/fixed.html  chromium  3 viewports x light,dark  (4.8s)
+
+tokens    ok   (10 rules inspected, 0 sheets skipped)
+
+layout    ok   (21 elements checked)
+
+a11y      ok   (contrast not measured on 2 elements)
+
+PASS
 ```
 
-The default properties are `color`, `background-color`, the four `border-*-color`s, `outline-color`, `fill`, `stroke`, `caret-color`, `text-decoration-color` and `accent-color`. Add `background-image` if you want gradients caught, or spacing properties if your tokens cover those too.
+`ui-assert install firefox` and `ui-assert install webkit` download the other browsers for `--browser`.
 
-## Using it from an agent
+To run the two samples yourself, serve the demo folder from a clone of this repository with `python3 -m http.server 8123 --bind 127.0.0.1 --directory docs/demo`.
 
-The text output is meant to be pasted straight into a model's context. A Claude Code hook that runs after every file edit and hands the verdict back looks like this in `.claude/settings.json`:
+## Use it from an agent
 
-```json
-{
-  "hooks": {
-    "PostToolUse": [
-      {
-        "matcher": "Edit|Write",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "npx ui-assert http://localhost:5173/ --scope main --fail-on warning || true"
-          }
-        ]
-      }
-    ]
-  }
-}
+The package includes an MCP server with one tool, `ui_assert`, which takes the same options as the command line in camelCase and returns the same text verdict. A FAIL is a normal result the agent can read and fix. A tool error means the run could not happen, for example the page did not load or the browser is missing.
+
+In every setup below the browser is a separate download. Run `npx -y ui-assert install` once first.
+
+**Claude Code, as a plugin.** This adds the MCP tool and a skill that tells Claude when to check its UI work and how to read the verdict:
+
+```
+claude plugin marketplace add Aakashpai/ui-assert
+claude plugin install ui-assert@ui-assert
 ```
 
-For CI, drop `|| true` and let the exit code fail the job. `--json` gives you the same data with per-cell detail if you want to post-process it.
-
-Dev-only overlays (an annotation toolbar, a devtools panel) tend to ship their own colours and tiny buttons. Keep them out of the verdict with `--ignore`, e.g. `--ignore "[data-agentation-root]"`.
-
-Storybook stories are just URLs: `ui-assert "http://localhost:6006/iframe.html?id=button--primary&viewMode=story" --scope "#storybook-root"`.
-
-## MCP server
-
-The same checks are available to an agent as an MCP tool, so it can verify its own work without you wiring up a hook. Add it to Claude Code with:
+**Claude Code, MCP tool only:**
 
 ```
 claude mcp add ui-assert -- npx -y -p ui-assert ui-assert-mcp
 ```
 
-The `-p` is needed because the binary is called `ui-assert-mcp` but lives in the `ui-assert` package. The same thing in a `.mcp.json`, or Cursor's `mcp.json`:
+The `-p` is needed because the binary is called `ui-assert-mcp` but lives in the `ui-assert` package.
+
+**Codex:**
+
+```
+codex mcp add ui-assert -- npx -y -p ui-assert ui-assert-mcp
+```
+
+or the same thing in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.ui-assert]
+command = "npx"
+args = ["-y", "-p", "ui-assert", "ui-assert-mcp"]
+```
+
+Codex reads skills from `~/.agents/skills`, so copy [skills/ui-assert](skills/ui-assert) there if you want the skill too.
+
+**Cursor, or any client that reads an `mcpServers` block** (a `.mcp.json`, or Cursor's `mcp.json`):
 
 ```json
 {
@@ -144,7 +114,171 @@ The `-p` is needed because the binary is called `ui-assert-mcp` but lives in the
 
 If the package is already a dev dependency, `"command": "ui-assert-mcp"` with no args works too and skips the registry lookup.
 
-The server exposes one tool, `ui_assert`, taking the same options as the CLI in camelCase. It returns the text verdict you'd get on the command line, or the full JSON report with `format: "json"`. A FAIL comes back as a normal result the agent can read and act on, not an error; errors are reserved for a run that couldn't happen at all, such as a missing browser or a page that wouldn't load.
+The tool reads `ui-assert.config.json` from the directory the server was started in, and arguments passed in the call win over it. A default run is 3 viewports x 2 schemes and takes several seconds, so while iterating pass one viewport and a `scope`. The text verdict is the cheap path: `format: "json"` returns the full report, which is several times larger.
+
+## CI
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | PASS |
+| 1 | FAIL: the page was checked and something is wrong |
+| 2 | The run could not happen: bad options, nothing listening at the URL, the page answered with an HTTP error, or the browser is not installed |
+
+A run that could not happen prints one line on stderr:
+
+```
+$ npx ui-assert http://127.0.0.1:8123/nope.html
+http://127.0.0.1:8123/nope.html responded 404 File not found
+```
+
+`--json` prints the full report on stdout, and `{"error": "..."}` when the exit code is 2. A small one, from `--json --viewports 375x812 --schemes light --no-layout --no-a11y` on the fixed demo page:
+
+```json
+{
+  "version": "0.2.0",
+  "url": "http://127.0.0.1:8123/fixed.html",
+  "browser": "chromium",
+  "startedAt": "2026-12-25T16:42:35.537Z",
+  "durationMs": 1203,
+  "matrix": {
+    "viewports": [
+      "375x812"
+    ],
+    "schemes": [
+      "light"
+    ]
+  },
+  "summary": {
+    "errors": 0,
+    "warnings": 0,
+    "passed": true,
+    "failOn": "error"
+  },
+  "title": "Plans",
+  "tokens": {
+    "findings": [],
+    "skippedSheets": 0,
+    "inspectedRules": 10,
+    "unmatchedRules": 0,
+    "truncated": []
+  }
+}
+```
+
+Failing cells get a screenshot in `ui-assert-out/`. Screenshots from the run before are removed at the start of each run. Add `ui-assert-out/` to your `.gitignore`.
+
+## What it checks
+
+**tokens.** It walks the stylesheets the page loaded and looks at the colour properties of every rule that applies to at least one element on the page, plus inline `style` attributes. Then, for every token that is referenced, it reads the computed value off the matching elements in each viewport and scheme. Stylesheets from `node_modules` are skipped unless you ask for them. There are four kinds of finding:
+
+| Finding | Severity | Meaning |
+| --- | --- | --- |
+| `undefined token --x` | error | The token is used but has no value for those elements in at least one scheme. Browsers drop the declaration silently, so the element inherits something and looks almost right. |
+| `fallback used for --x` | warning | The same, hidden by the fallback in `var(--x, fallback)`. |
+| `hardcoded <value>` | warning, or error with `--strict-tokens` | A literal colour (`#fff`, `rgb(...)`, `white`) where a `var()` was expected. |
+| `non-token custom property --x` | warning | A `var()` that does not start with `--token-prefix`. Only reported when the prefix is set. |
+
+The default properties are `color`, `background-color`, `border-color` and the four `border-*-color`s, `outline-color`, `fill`, `stroke`, `caret-color`, `text-decoration-color` and `accent-color`. A `var()` written in the `background`, `border`, `outline` or `text-decoration` shorthand is checked too.
+
+**layout.** For each viewport and colour scheme: horizontal page overflow, text that overflows its box or is clipped without an ellipsis, content clipped vertically, elements that extend past the viewport edge, and interactive targets smaller than 24x24 CSS pixels (WCAG 2.2, 2.5.8). The page is scrolled through once after load so content that appears on scroll is checked, and runs emulate `prefers-reduced-motion: reduce` so an intro animation is not caught half way.
+
+**a11y.** axe-core through `@axe-core/playwright`, once per viewport and scheme, because contrast changes between light and dark. Critical and serious impacts are errors, moderate and minor are warnings. When axe cannot measure contrast, for example over a gradient or an image, the line says on how many elements.
+
+A finding that repeats is printed once with the viewports and schemes it happened in, and the last line counts distinct problems. The line under the header names the page a redirect ended on, so a login screen does not pass unnoticed.
+
+## Options
+
+```
+ui-assert <url> [options]
+ui-assert install [browser]   download the browser this version needs (default chromium)
+
+  --scope <selector>        restrict tokens + layout checks to a subtree (default: body)
+  --viewports <list>        default 375x812,768x1024,1280x800
+  --schemes <list>          light, dark, no-preference (default light,dark)
+  --theme-attr <name>       also set this attribute on <html> to the scheme name
+  --browser <name>          chromium (default) | firefox | webkit
+  --wait <selector|ms>      after load, wait for a selector or extra ms (default 250)
+  --wait-until <event>      load | domcontentloaded | networkidle (default networkidle;
+                            a page that never goes quiet is checked anyway)
+  --timeout <ms>            limit for the load, the quiet network and the --wait selector
+                            (default 30000 for the load, 10000 for the others)
+  --storage-state <file>    Playwright storage state (cookies, localStorage) for logged-in pages
+  --header 'Name: value'    extra HTTP header on every request; repeat for more
+  --token-prefix=<str>      only custom properties with this prefix count as tokens
+                            (use the = form, the value starts with dashes)
+  --props <list>            CSS properties the tokens check inspects
+  --ignore <selectors>      comma-separated selectors skipped in all checks
+  --include-third-party     also inspect node_modules stylesheets
+  --strict-tokens           hardcoded colours are errors instead of warnings
+  --no-tokens --no-layout --no-a11y
+                            turn a check off; --tokens, --layout, --a11y and
+                            --no-strict-tokens turn back what a config file set
+  --json                    JSON report to stdout
+  --out <dir>               failing-cell screenshots (default ./ui-assert-out)
+  --fail-on error|warning|none   (default error)
+  --config <path>           JSON file with the same options in camelCase
+                            (ui-assert.config.json in the cwd is picked up automatically)
+  --no-config               do not read ui-assert.config.json
+  -v, --version
+  -h, --help
+
+Beta: off unless asked for, and may change in any release.
+  <url> <url> ...           several URLs in one run: a block per page, one verdict and
+                            one exit code for all (urls in the config file)
+  --baseline <file>         findings listed in this file are left out of the counts
+                            and the verdict, so only new ones fail the run
+  --update-baseline         write this run's findings to the --baseline file
+  --beta-token-kinds <list> also report sizes written as numbers instead of tokens:
+                            space, radius, type (warnings only)
+  --beta-annotate           scroll failing-cell screenshots to the first failing
+                            element and outline the failing elements
+
+Exit codes: 0 pass, 1 fail, 2 could not run (bad options, page or browser unavailable).
+```
+
+Options that pile up are better kept in a `ui-assert.config.json` next to your `package.json`. It is read automatically by the command line and by the MCP tool, the report says which file was used, and anything passed on the command line or in the tool call wins:
+
+```json
+{
+  "url": "http://localhost:5173/",
+  "scope": "main",
+  "themeAttr": "data-theme",
+  "ignore": ["[data-agentation-root]"],
+  "tokenPrefix": "--",
+  "failOn": "warning"
+}
+```
+
+Keys are the option names in camelCase. An unknown key or a value of the wrong type stops the run with exit code 2.
+
+- **Logged-in pages**: pass `--storage-state <file>` (a Playwright storage state file) or `--header 'Authorization: Bearer ...'`, and `--wait <selector>` with something only the signed-in page has, so the run stops if the wrong page loaded.
+- **Dev-only overlays** such as an annotation toolbar bring their own colours and tiny buttons. Keep them out with `--ignore`.
+- **Storybook** stories are URLs: `ui-assert "http://localhost:6006/iframe.html?id=button--primary&viewMode=story" --scope "#storybook-root"`.
+- **Gradients and shadows**: add `background-image` or `box-shadow` to `--props` if your tokens cover them.
+
+## Beta options
+
+These are off unless asked for and may change in any release.
+
+- **Several URLs in one run**: `ui-assert <url> <url> ...`, or `urls` in the config file. One block per page, then one verdict and one exit code for all. With `--json` the output is `{ "passed": ..., "reports": [...] }`.
+- **Baseline**: `--baseline <file> --update-baseline` writes the findings of this run to a file. After that, `--baseline <file>` leaves those findings out of the counts and the verdict, so only new ones fail the run. A baseline file that is missing is exit code 2.
+- **Sizes written as numbers**: `--beta-token-kinds space,radius,type` also reports padding, margin, gap, border-radius, font-size, line-height and letter-spacing written as numbers and not as tokens. These are always warnings.
+- **Outlined screenshots**: `--beta-annotate` scrolls each failing-cell screenshot to the first failing element and outlines the elements with a layout error. In the MCP tool, `screenshots: true` also returns up to two of them as images.
+
+## Limitations
+
+- Shadow DOM: stylesheets and elements inside shadow roots are not inspected by the tokens and layout checks. axe does look inside them.
+- Cross-origin stylesheets cannot be read without CORS headers. They are counted and reported as skipped.
+- Styles that only exist in `adoptedStyleSheets` are missed.
+- `color-mix()` and relative colour syntax are reported as hardcoded even when every argument is a `var()`.
+- SVG colours set as attributes (`fill="#f00"`) are not seen, only those set in CSS or a `style` attribute. Gradients and `box-shadow` colours are not looked at unless you add those properties with `--props`.
+- A token finding does not say which scheme it happened in.
+- The undefined-token check reads computed styles off elements that are in the DOM. A token used only by a modal or another route is not checked until that is on the page. Drive the page there first, or use `--wait`.
+- Rules inside media and container queries are inspected whether or not the query matches. A rule whose selector could not be matched against the page is counted in the tokens line as not checked.
+- `--theme-attr` sets the attribute after load, so an app that reads its theme once at startup may not react.
+- The target-size check exempts targets inside a sentence and unstyled native checkboxes and radios. It does not implement the spacing exception from WCAG 2.5.8.
+- The scroll pass stops after 100 screens. The layout check looks at the first 5000 elements in scope and reports at most 25 findings per kind per viewport and scheme. The tokens check stops at 50 per kind. Each of these says so in the output when it is reached.
+- It reports whether the page is broken, not whether the design is good.
 
 ## Programmatic use
 
@@ -156,20 +290,8 @@ console.log(formatText(report));
 if (!report.summary.passed) process.exit(1);
 ```
 
-`run` takes the same options as the CLI in camelCase and resolves to the full report; the types are exported.
+`run` takes the same options as the command line in camelCase and resolves to the report. `loadConfig` reads a config file, `runAll` and `formatAll` are the beta forms for several URLs, and `DEFAULT_VIEWPORTS`, `DEFAULT_SCHEMES`, `DEFAULT_PROPS` and the types are exported too.
 
-## Limitations
+## Changelog and licence
 
-- Shadow DOM: stylesheets and elements inside shadow roots aren't inspected by the tokens and layout checks. axe does look inside them.
-- Cross-origin stylesheets can't be read without CORS headers. They're counted and reported as skipped, never silently ignored.
-- Styles that only exist in `adoptedStyleSheets` aren't enumerated by `document.styleSheets` and are missed.
-- `color-mix()` and relative colour syntax are treated as literals even when every argument is a `var()`.
-- The undefined-token check reads computed styles off elements that are in the DOM right now. A token used only by a modal, another route or a hover state isn't checked until that state is on screen. Drive the page there first, or use `--wait`.
-- Rules inside media and container queries are inspected whether or not the query currently matches. The "applies to at least one element" filter keeps this mostly quiet.
-- `--theme-attr` flips the attribute after load, so an app that reads its theme once at startup may not react.
-- The target-size check implements the inline-link exception from WCAG 2.5.8 but not the spacing exception.
-- The layout scan looks at the first 5000 elements in scope and reports at most 25 findings per kind per cell; the tokens check stops at 50 per kind and says so.
-
-## Licence
-
-MIT
+See [CHANGELOG.md](CHANGELOG.md). MIT licence.
