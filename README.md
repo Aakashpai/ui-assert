@@ -9,10 +9,10 @@
   <img src="https://raw.githubusercontent.com/Aakashpai/ui-assert/main/docs/demo-light.png" alt="Terminal output of ui-assert for a page with an undefined token, a hard-coded colour, horizontal overflow, a tiny tap target and a missing alt text, ending in FAIL 5 errors, 2 warnings" width="100%" />
 </picture>
 
-The picture is the text of a real run against [docs/demo/broken.html](docs/demo/broken.html), a small page in this repository, wrapped at 125 columns. The same run as text:
+The picture is the text of a real run against [docs/demo/broken.html](docs/demo/broken.html), a small page in this repository. The two lines longer than 124 columns are wrapped at a space, with the rest indented. The same run as text, unwrapped:
 
 ```
-$ npx ui-assert http://127.0.0.1:8123/broken.html --out /tmp/ui-assert-out
+$ ui-assert http://127.0.0.1:8123/broken.html --out /tmp/ui-assert-out
 
 ui-assert http://127.0.0.1:8123/broken.html  chromium  3 viewports x light,dark  (4.8s)
 
@@ -74,7 +74,7 @@ The package includes an MCP server with one tool, `ui_assert`, which takes the s
   <img src="https://raw.githubusercontent.com/Aakashpai/ui-assert/main/docs/agent-light.png" alt="Claude Code calls the ui_assert tool, gets FAIL with one colour-contrast error in dark, edits one line of CSS, calls the tool again and gets PASS" width="100%" />
 </picture>
 
-An excerpt of a real headless Claude Code run (`claude -p`) on a small page with one contrast problem, printed from the session's JSON output. `[...]` marks steps left out (the two file reads and the edit result), and the picture stops after the first sentence of the closing summary.
+An excerpt of a real headless Claude Code run (`claude -p`) on a small page with one contrast problem, printed from the session's JSON output, with long lines wrapped at a space. `[...]` marks what is left out: the two file reads and their results, the edit result, and the `ok` lines of both verdicts. The picture stops after the first paragraph of the closing summary.
 
 In every setup below the browser is a separate download. Run `npx -y ui-assert install` once first.
 
