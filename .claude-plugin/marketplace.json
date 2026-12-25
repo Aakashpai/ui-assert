@@ -6,7 +6,7 @@
     {
       "name": "ui-assert",
       "source": "./",
-      "description": "Render a page in a real browser and get a short verdict on design tokens, layout and accessibility, plus a skill that tells the agent when and how to check its UI work."
+      "description": "Check a running page in a real browser for design-token, layout and accessibility problems."
     }
   ]
 }

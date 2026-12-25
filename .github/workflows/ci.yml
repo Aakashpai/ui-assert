@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [20, 22]
+        node: [22, 24]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -20,5 +20,18 @@ jobs:
           cache: yarn
       - run: yarn install --frozen-lockfile
       - run: yarn playwright install --with-deps chromium
+      - run: yarn typecheck
       - run: yarn test
-      - run: yarn build
+      # What gets published: pack it, install the tarball somewhere empty and run it.
+      - name: Smoke test the packed tarball
+        run: |
+          yarn build
+          yarn pack --filename "$RUNNER_TEMP/ui-assert.tgz"
+          python3 -m http.server 8123 --bind 127.0.0.1 --directory docs/demo &
+          mkdir "$RUNNER_TEMP/smoke" && cd "$RUNNER_TEMP/smoke"
+          echo '{ "private": true }' > package.json
+          yarn add "$RUNNER_TEMP/ui-assert.tgz"
+          yarn ui-assert --help
+          yarn ui-assert install chromium
+          curl --silent --retry 10 --retry-connrefused --output /dev/null http://127.0.0.1:8123/fixed.html
+          yarn ui-assert http://127.0.0.1:8123/fixed.html

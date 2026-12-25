@@ -1,7 +1,8 @@
 {
   "name": "ui-assert",
-  "version": "0.1.0",
-  "description": "Run a page in a real browser and get a compact, machine-readable verdict on tokens, layout and accessibility.",
+  "version": "0.2.0",
+  "mcpName": "io.github.Aakashpai/ui-assert",
+  "description": "Check a running page in a real browser for design-token, layout and accessibility problems.",
   "type": "module",
   "bin": {
     "ui-assert": "dist/cli.js",
@@ -18,11 +19,13 @@
   "files": [
     "dist",
     "skills",
+    ".claude-plugin",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "license": "MIT",
   "author": "Aakash Pai",
@@ -37,7 +40,15 @@
     "mcp",
     "ai-agents",
     "claude-code",
-    "design-system"
+    "design-system",
+    "mcp-server",
+    "a11y",
+    "wcag",
+    "responsive",
+    "dark-mode",
+    "agent-skills",
+    "codex",
+    "cursor"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

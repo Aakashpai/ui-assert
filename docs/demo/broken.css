@@ -1,0 +1,57 @@
+:root {
+  --space: 16px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --text: #111111;
+    --bg: #ffffff;
+    --surface: #f2f2f2;
+    --accent: #a11a2c;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #f5f5f5;
+    --bg: #101010;
+    --accent: #ff9aa8;
+  }
+}
+
+body {
+  margin: 0;
+  padding: var(--space);
+  font-family: system-ui, sans-serif;
+  color: var(--text);
+  background-color: var(--bg);
+}
+
+.card {
+  position: relative;
+  padding: var(--space);
+  background-color: var(--surface);
+}
+
+.badge {
+  color: #c2185b;
+}
+
+.price {
+  width: 180px;
+  white-space: nowrap;
+}
+
+.close {
+  position: absolute;
+  top: var(--space);
+  right: var(--space);
+  width: 16px;
+  height: 16px;
+  padding: 0;
+}
+
+.compare {
+  min-width: 520px;
+  margin-top: var(--space);
+}

@@ -49,6 +49,12 @@ const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 // "768x1024, 1280x800 dark" rather than every viewport and scheme pair spelt out.
 function where(hit: Cell[], all: Cell[]): string {
   if (hit.length === all.length) return "all cells";
+  // The usual partial case, a problem in one scheme at every size, stays short too.
+  const viewports = new Set(all.map((c) => c.viewport)).size;
+  const schemes = [...new Set(hit.map((c) => c.scheme))];
+  if (viewports > 1 && hit.length === viewports * schemes.length && new Set(hit.map((c) => c.viewport)).size === viewports) {
+    return `all viewports ${schemes.join("+")}`;
+  }
   const parts: string[] = [];
   for (const viewport of new Set(hit.map((c) => c.viewport))) {
     const schemes = hit.filter((c) => c.viewport === viewport).map((c) => c.scheme);
@@ -158,7 +164,7 @@ function a11ySection(a11y: NonNullable<Report["a11y"]>): string[] {
   const lines = [head];
   for (const { cells, v } of merged.values()) {
     lines.push(
-      `  ${pad(`[${where(cells, a11y.cells)}]`, 30)} ${pad(v.impact, 9)} ${pad(v.id, 20)} ${count(v.count, "node")}  ${pad(v.sample, 20)} ${v.help}  ${v.helpUrl}`.trimEnd(),
+      `  ${pad(`[${where(cells, a11y.cells)}]`, 30)} ${pad(v.impact, 9)} ${pad(v.id, 20)} ${pad(count(v.count, "node"), 8)} ${pad(v.sample, 20)} ${v.help}  ${v.helpUrl}`.trimEnd(),
     );
   }
   lines.push("");

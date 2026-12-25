@@ -513,6 +513,22 @@ describe("formatText", () => {
     expect(text).toContain("[375x812, 768x1024 dark]");
   });
 
+  it("says all viewports when one scheme fails at every size", () => {
+    const finding = { kind: "clipped" as const, severity: "warning" as const, message: "m", sample: "p" };
+    const cell = (viewport: string, scheme: string) => ({
+      viewport, scheme, findings: scheme === "dark" ? [finding] : [], elements: 1, truncated: [], unscanned: 0,
+    });
+    const text = formatText({
+      ...bad,
+      tokens: undefined,
+      a11y: undefined,
+      layout: {
+        cells: ["375x812", "768x1024", "1280x800"].flatMap((v) => [cell(v, "light"), cell(v, "dark")]),
+      },
+    });
+    expect(text).toContain("[all viewports dark]");
+  });
+
   it("keeps the short wording and plain help links", () => {
     const text = formatText(bad);
     expect(text).toContain("fallback used for --gap-missing");
