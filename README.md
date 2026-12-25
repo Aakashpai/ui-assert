@@ -4,9 +4,12 @@
 
 `ui-assert` opens a page you are already serving in a real browser, at three viewport sizes in light and dark, and prints a short text verdict on its design tokens, layout and accessibility. It exits 0, 1 or 2, so a script, a CI job or a coding agent can act on the result.
 
-<img src="https://raw.githubusercontent.com/Aakashpai/ui-assert/main/docs/demo.png" alt="ui-assert output for a page with an undefined token, a hard-coded colour, horizontal overflow, a tiny tap target and a missing alt text" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Aakashpai/ui-assert/main/docs/demo-dark.png" />
+  <img src="https://raw.githubusercontent.com/Aakashpai/ui-assert/main/docs/demo-light.png" alt="Terminal output of ui-assert for a page with an undefined token, a hard-coded colour, horizontal overflow, a tiny tap target and a missing alt text, ending in FAIL 5 errors, 2 warnings" width="100%" />
+</picture>
 
-This is a run against [docs/demo/broken.html](docs/demo/broken.html), a small page in this repository:
+The picture is the text of a real run against [docs/demo/broken.html](docs/demo/broken.html), a small page in this repository, wrapped at 125 columns. The same run as text:
 
 ```
 $ npx ui-assert http://127.0.0.1:8123/broken.html --out /tmp/ui-assert-out
@@ -65,6 +68,13 @@ To run the two samples yourself, serve the demo folder from a clone of this repo
 ## Use it from an agent
 
 The package includes an MCP server with one tool, `ui_assert`, which takes the same options as the command line in camelCase and returns the same text verdict. A FAIL is a normal result the agent can read and fix. A tool error means the run could not happen, for example the page did not load or the browser is missing.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Aakashpai/ui-assert/main/docs/agent-dark.png" />
+  <img src="https://raw.githubusercontent.com/Aakashpai/ui-assert/main/docs/agent-light.png" alt="Claude Code calls the ui_assert tool, gets FAIL with one colour-contrast error in dark, edits one line of CSS, calls the tool again and gets PASS" width="100%" />
+</picture>
+
+An excerpt of a real headless Claude Code run (`claude -p`) on a small page with one contrast problem, printed from the session's JSON output. `[...]` marks steps left out (the two file reads and the edit result), and the picture stops after the first sentence of the closing summary.
 
 In every setup below the browser is a separate download. Run `npx -y ui-assert install` once first.
 
