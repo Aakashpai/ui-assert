@@ -16,7 +16,7 @@ let close: () => Promise<void>;
 
 // The CLI is the built artefact, so exercise it the way a user does.
 beforeAll(async () => {
-  await run("npm", ["run", "build"], { cwd: fileURLToPath(new URL("..", import.meta.url)) });
+  await run("yarn", ["build"], { cwd: fileURLToPath(new URL("..", import.meta.url)) });
   ({ origin, close } = await startServer());
 });
 

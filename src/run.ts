@@ -32,6 +32,8 @@ export async function run(options: RunOptions): Promise<Report> {
     ) as RunOptions),
   };
 
+  validate(o);
+
   const startedAt = new Date();
   const t0 = Date.now();
   const browser = await playwright[o.browser].launch();
@@ -50,10 +52,12 @@ export async function run(options: RunOptions): Promise<Report> {
   try {
     // HMR websockets and polling keep a dev server's network busy forever, so
     // networkidle may never fire; `load` is good enough to carry on with.
-    try {
-      await page.goto(o.url, { waitUntil: "networkidle", timeout: 10_000 });
-    } catch {
-      await page.goto(o.url, { waitUntil: "load" });
+    const res = await page
+      .goto(o.url, { waitUntil: "networkidle", timeout: 10_000 })
+      .catch(() => page.goto(o.url, { waitUntil: "load" }));
+    // goto resolves on 4xx/5xx too; a verdict on an error page would be meaningless.
+    if (res && !res.ok()) {
+      throw new Error(`${o.url} responded ${res.status()} ${res.statusText()}`.trim());
     }
     await settle(page, o.wait);
 
@@ -66,7 +70,7 @@ export async function run(options: RunOptions): Promise<Report> {
       const [w, h] = viewport.split("x").map(Number);
       for (const scheme of o.schemes) {
         await page.setViewportSize({ width: w ?? 1280, height: h ?? 800 });
-        await page.emulateMedia({ colorScheme: scheme as "light" | "dark" });
+        await page.emulateMedia({ colorScheme: scheme as (typeof SCHEMES)[number] });
         if (o.themeAttr) {
           await page.evaluate(
             ([name, value]) => document.documentElement.setAttribute(name!, value!),
@@ -111,6 +115,39 @@ export async function run(options: RunOptions): Promise<Report> {
   report.durationMs = Date.now() - t0;
   report.summary = summarise(report, o.failOn);
   return report;
+}
+
+const SCHEMES = ["light", "dark", "no-preference"] as const;
+const BROWSERS = ["chromium", "firefox", "webkit"];
+const FAIL_ON = ["error", "warning", "none"];
+
+// Options arrive untyped from flags, config files and MCP calls; reject bad ones
+// before launching a browser rather than failing deep inside Playwright.
+function validate(o: { viewports: string[]; schemes: string[]; browser: string; failOn: string }) {
+  if (!o.viewports.length) throw new Error("no viewports given");
+  if (!o.schemes.length) throw new Error("no colour schemes given");
+  const viewport = o.viewports.find((v) => !/^\d+x\d+$/.test(v));
+  if (viewport !== undefined) {
+    throw new Error(`invalid viewport "${viewport}": expected WxH, e.g. 1280x800`);
+  }
+  const scheme = o.schemes.find((s) => !(SCHEMES as readonly string[]).includes(s));
+  if (scheme !== undefined) {
+    throw new Error(`invalid colour scheme "${scheme}": expected ${SCHEMES.join(" | ")}`);
+  }
+  if (!BROWSERS.includes(o.browser)) {
+    throw new Error(`invalid browser "${o.browser}": expected ${BROWSERS.join(" | ")}`);
+  }
+  if (!FAIL_ON.includes(o.failOn)) {
+    throw new Error(`invalid failOn "${o.failOn}": expected ${FAIL_ON.join(" | ")}`);
+  }
+}
+
+/** Why a run couldn't happen, with the fix when the browser is missing. */
+export function explain(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  return /executable doesn't exist|browserType\.launch/i.test(message)
+    ? `${message}\n\nThe browser is missing. Install it with: npx playwright install chromium`
+    : message;
 }
 
 async function settle(page: Page, wait: string) {

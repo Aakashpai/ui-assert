@@ -3,8 +3,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createRequire } from "node:module";
 import { z } from "zod";
+import { defined, loadConfig } from "./config.js";
 import { formatText } from "./report.js";
-import { run } from "./run.js";
+import { explain, run } from "./run.js";
 
 const { version } = createRequire(import.meta.url)("../package.json") as { version: string };
 
@@ -12,7 +13,7 @@ const DESCRIPTION = `Render a URL in a real browser and get a compact verdict on
 
 Use it after changing UI and before claiming the work is done: it catches colours that bypass your tokens, tokens referenced but never defined, overflow and clipping at each viewport, tap targets under 24x24, and axe violations. A FAIL lists what is wrong and where, so it can be fixed without a screenshot.
 
-The page must already be served (a dev server, a preview build, a Storybook iframe URL). Narrow the check with scope, and pass ignore selectors for dev-only overlays that ship their own colours and tiny buttons. Screenshots of failing cells are written to out.`;
+The page must already be served (a dev server, a preview build, a Storybook iframe URL). Narrow the check with scope, and pass ignore selectors for dev-only overlays that ship their own colours and tiny buttons. Screenshots of failing cells are written to out. Options in ui-assert.config.json in the working directory apply too; arguments passed here win.`;
 
 const INPUT = {
   url: z.string().describe("URL of a page that is already being served"),
@@ -73,9 +74,11 @@ const server = new McpServer({ name: "ui-assert", version });
 server.registerTool(
   "ui_assert",
   { title: "Check a page in a browser", description: DESCRIPTION, inputSchema: INPUT },
-  async ({ format, ...options }) => {
+  async ({ format, url, ...options }) => {
     try {
-      const report = await run(options);
+      // Read per call, so the agent checks with the same options the CLI and CI use.
+      const config = await loadConfig();
+      const report = await run({ ...config, ...defined(options), url });
       const text = format === "json" ? JSON.stringify(report, null, 2) : formatText(report);
       // A FAIL verdict is a successful call: the tool answered the question.
       return { content: [{ type: "text" as const, text }] };
@@ -84,12 +87,5 @@ server.registerTool(
     }
   },
 );
-
-function explain(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
-  return /executable doesn't exist|browserType\.launch/i.test(message)
-    ? `${message}\n\nThe browser is missing. Install it with: npx playwright install chromium`
-    : message;
-}
 
 await server.connect(new StdioServerTransport());

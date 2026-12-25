@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
+import { defined, loadConfig } from "./config.js";
 import { formatText } from "./report.js";
-import { run } from "./run.js";
+import { explain, run } from "./run.js";
 import {
   DEFAULT_SCHEMES, DEFAULT_VIEWPORTS,
   type BrowserName, type FailOn, type RunOptions,
@@ -28,9 +28,9 @@ const USAGE = `ui-assert <url> [options]
   --fail-on error|warning|none   (default error)
   --config <path>           JSON file with the same options in camelCase
                             (ui-assert.config.json in the cwd is picked up automatically)
-  --help`;
+  --help
 
-const DEFAULT_CONFIG = "ui-assert.config.json";
+Exit codes: 0 pass, 1 fail, 2 could not run (bad options, page or browser unavailable).`;
 
 const OPTIONS = {
   scope: { type: "string" },
@@ -56,20 +56,6 @@ const OPTIONS = {
 } as const;
 
 const list = (v: string | undefined) => v?.split(",").map((s) => s.trim()).filter(Boolean);
-
-// Flags win over the config file, but an unset flag must not erase a config value.
-const defined = <T extends object>(o: T): Partial<T> =>
-  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
-
-async function loadConfig(path: string | undefined): Promise<Partial<RunOptions>> {
-  try {
-    return JSON.parse(await readFile(path ?? DEFAULT_CONFIG, "utf8"));
-  } catch (err) {
-    // Only the implicit default may be missing; an explicit --config must exist.
-    if (!path && (err as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw new Error(`could not read config ${path ?? DEFAULT_CONFIG}: ${(err as Error).message}`);
-  }
-}
 
 export async function main(argv: string[]): Promise<number> {
   let values, positionals;
@@ -118,7 +104,14 @@ export async function main(argv: string[]): Promise<number> {
     failOn: values["fail-on"] as FailOn | undefined,
   });
 
-  const report = await run({ ...config, ...flags, url });
+  // A run that couldn't happen is exit 2, so CI can tell "server down" from "UI broken".
+  let report;
+  try {
+    report = await run({ ...config, ...flags, url });
+  } catch (err) {
+    console.error(explain(err));
+    return 2;
+  }
 
   console.log(values.json ? JSON.stringify(report, null, 2) : formatText(report));
   return report.summary.passed ? 0 : 1;

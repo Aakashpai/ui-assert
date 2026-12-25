@@ -17,7 +17,7 @@ let client: Client;
 
 // The server is the built artefact, spawned over stdio the way a host does it.
 beforeAll(async () => {
-  await exec("npm", ["run", "build"], { cwd: fileURLToPath(new URL("..", import.meta.url)) });
+  await exec("yarn", ["build"], { cwd: fileURLToPath(new URL("..", import.meta.url)) });
   ({ origin, close } = await startServer());
   client = new Client({ name: "ui-assert-test", version: "0.0.0" });
   await client.connect(new StdioClientTransport({ command: "node", args: [SERVER] }));
