@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
-import { rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -29,10 +31,10 @@ afterAll(async () => {
   await close();
 });
 
-async function callText(url: string) {
-  const result = await client.callTool({
+async function callText(url: string, extra: Record<string, unknown> = {}, via = client) {
+  const result = await via.callTool({
     name: "ui_assert",
-    arguments: { url, out: OUT, viewports: ["375x812"] },
+    arguments: { url, out: OUT, viewports: ["375x812"], ...extra },
   });
   const content = result.content as { type: string; text: string }[];
   return { isError: result.isError, text: content.map((c) => c.text).join("\n") };
@@ -69,5 +71,56 @@ describe("mcp server", () => {
     });
     const [first] = result.content as { text: string }[];
     expect(JSON.parse(first!.text).summary.passed).toBe(true);
+  });
+
+  it("returns compact JSON", async () => {
+    const { text } = await callText(`${origin}/good.html`, { format: "json" });
+    expect(text).not.toContain("\n");
+    expect(JSON.parse(text).version).toBeTruthy();
+  });
+
+  it("marks the tool as safe to repeat", async () => {
+    const { tools } = await client.listTools();
+    expect(tools[0]!.annotations).toEqual({ idempotentHint: true });
+  });
+
+  it("accepts a number for wait and lists the allowed schemes", async () => {
+    const { isError, text } = await callText(`${origin}/good.html`, { wait: 50, schemes: ["no-preference"] });
+    expect(isError).toBeFalsy();
+    expect(text).toContain("PASS");
+  });
+
+  it("refuses a misspelt argument by name", async () => {
+    const { isError, text } = await callText(`${origin}/good.html`, { viewport: "375x812" });
+    expect(isError).toBe(true);
+    expect(text).toContain('"viewport"');
+  });
+
+  it("returns an error with the status for a 404", async () => {
+    const { isError, text } = await callText(`${origin}/nope.html`);
+    expect(isError).toBe(true);
+    expect(text).toBe(`${origin}/nope.html responded 404 Not Found`);
+  });
+
+  it("returns a one-line error for a scope that matches nothing", async () => {
+    const { isError, text } = await callText(`${origin}/good.html`, { scope: "#does-not-exist" });
+    expect(isError).toBe(true);
+    expect(text).toBe(`scope "#does-not-exist" matched nothing on ${origin}/good.html`);
+  });
+
+  it("applies the config file in its working directory, and arguments win", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ui-assert-"));
+    writeFileSync(join(dir, "ui-assert.config.json"), JSON.stringify({ failOn: "none", schemes: ["light"] }));
+    const inDir = new Client({ name: "ui-assert-test", version: "0.0.0" });
+    await inDir.connect(new StdioClientTransport({ command: "node", args: [SERVER], cwd: dir }));
+    const fromConfig = await callText(`${origin}/bad.html`, { out: join(dir, "out") }, inDir);
+    const overridden = await callText(`${origin}/bad.html`, { out: join(dir, "out"), failOn: "error" }, inDir);
+    await inDir.close();
+    rmSync(dir, { recursive: true, force: true });
+
+    expect(fromConfig.text).toContain("1 viewport x light ");
+    expect(fromConfig.text).toContain(`  config ${join(dir, "ui-assert.config.json")}`);
+    expect(fromConfig.text).toMatch(/PASS  \d+ errors, \d+ warnings  \(fail-on none\)$/);
+    expect(overridden.text).toMatch(/FAIL  \d+ errors, \d+ warnings$/);
   });
 });

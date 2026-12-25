@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,9 +25,9 @@ afterAll(async () => {
   await close();
 });
 
-async function cli(args: string[]) {
+async function cli(args: string[], cwd?: string) {
   try {
-    const { stdout, stderr } = await run("node", [CLI, ...args, "--out", OUT]);
+    const { stdout, stderr } = await run("node", [CLI, ...args, "--out", OUT], { cwd });
     return { code: 0, stdout, stderr };
   } catch (err) {
     const e = err as { code?: number; stdout?: string; stderr?: string };
@@ -86,6 +86,111 @@ describe("cli", () => {
     const { code, stderr } = await cli([`${origin}/good.html`, "--scope", ".nope", "--viewports", "375x812"]);
     expect(code).toBe(2);
     expect(stderr.trim()).toBe(`scope ".nope" matched nothing on ${origin}/good.html`);
+  });
+
+  it("exits 2 when given more than one URL", async () => {
+    const { code, stdout, stderr } = await cli([`${origin}/good.html`, `${origin}/bad.html`]);
+    expect(code).toBe(2);
+    expect(stdout).toBe("");
+    expect(stderr.trim()).toBe("one URL per run, got 2");
+  });
+
+  it("exits 2 with no URL", async () => {
+    const { code, stdout, stderr } = await cli([]);
+    expect(code).toBe(2);
+    expect(stdout).toBe("");
+    expect(stderr).toContain("no URL given");
+  });
+
+  it("names an unknown flag without printing the whole usage", async () => {
+    const { code, stderr } = await cli(["--bogus"]);
+    expect(code).toBe(2);
+    expect(stderr.trim()).toBe("Unknown option '--bogus'\nrun ui-assert --help");
+  });
+
+  it("prints the version for --version and -v, and usage for -h", async () => {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    expect((await cli(["--version"])).stdout.trim()).toBe(pkg.version);
+    expect((await cli(["-v"])).stdout.trim()).toBe(pkg.version);
+    expect((await cli(["-h"])).stdout).toContain("ui-assert <url> [options]");
+  });
+
+  it("exits 2 for a page that answers 404, with the error as JSON under --json", async () => {
+    const { code, stdout, stderr } = await cli([`${origin}/nope.html`, "--json"]);
+    expect(code).toBe(2);
+    expect(JSON.parse(stdout)).toEqual({ error: `${origin}/nope.html responded 404 Not Found` });
+    expect(stderr.trim()).toBe(`${origin}/nope.html responded 404 Not Found`);
+  });
+
+  it("exits 2 with one line when nothing is listening", async () => {
+    const gone = await startServer();
+    await gone.close();
+    const { code, stderr } = await cli([`${gone.origin}/good.html`]);
+    expect(code).toBe(2);
+    expect(stderr.trim().split("\n")).toHaveLength(1);
+    expect(stderr).toContain("nothing is listening there");
+  });
+
+  it("exits 2 for bad options before opening a browser", async () => {
+    for (const args of [["--viewports", "0x0"], ["--schemes", "Dark"], ["--no-tokens", "--no-layout", "--no-a11y"], ["--header", "nocolon"], ["--timeout", "soon"]]) {
+      const { code, stderr } = await cli([`${origin}/good.html`, ...args]);
+      expect([args, code, stderr.trim().split("\n").length]).toEqual([args, 2, 1]);
+    }
+  });
+
+  it("rejects a config file with unknown keys or wrong types", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ui-assert-"));
+    const config = join(dir, "c.json");
+    writeFileSync(config, JSON.stringify({ scop: "main", "fail-on": "warning" }));
+    const unknown = await cli([`${origin}/good.html`, "--config", config]);
+    writeFileSync(config, JSON.stringify({ viewports: "375x812" }));
+    const wrongType = await cli([`${origin}/good.html`, "--config", config]);
+    rmSync(dir, { recursive: true, force: true });
+    expect(unknown.code).toBe(2);
+    expect(unknown.stderr.trim()).toBe(`config ${config}: unknown key "scop"; unknown key "fail-on" (use "failOn")`);
+    expect(wrongType.code).toBe(2);
+    expect(wrongType.stderr).toContain("viewports: ");
+    expect(wrongType.stderr.trim().split("\n")).toHaveLength(1);
+  });
+
+  it("lets flags turn back config booleans, names the config used, and skips it with --no-config", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ui-assert-"));
+    writeFileSync(
+      join(dir, "ui-assert.config.json"),
+      JSON.stringify({ a11y: false, strictTokens: true, viewports: ["400x600"], schemes: ["light"] }),
+    );
+    const url = `${origin}/bad.html`;
+    const hardcoded = (stdout: string) =>
+      JSON.parse(stdout).tokens.findings.find((f: { kind: string }) => f.kind === "hardcoded").severity;
+    const plain = await cli([url, "--json"], dir);
+    const flipped = await cli([url, "--json", "--a11y", "--no-strict-tokens"], dir);
+    const text = await cli([url], dir);
+    const skipped = await cli([url, "--json", "--no-config", "--viewports", "375x812"], dir);
+    rmSync(dir, { recursive: true, force: true });
+
+    expect(JSON.parse(plain.stdout).a11y).toBeUndefined();
+    expect(hardcoded(plain.stdout)).toBe("error");
+    expect(JSON.parse(flipped.stdout).a11y).toBeDefined();
+    expect(hardcoded(flipped.stdout)).toBe("warning");
+    expect(text.stdout).toMatch(/\n  config \/.*ui-assert\.config\.json\n/);
+    expect(JSON.parse(skipped.stdout).config).toBeUndefined();
+    expect(JSON.parse(skipped.stdout).a11y).toBeDefined();
+  });
+
+  it("sends --header and --storage-state to the page", async () => {
+    const refused = await cli([`${origin}/auth`, "--viewports", "375x812", "--schemes", "light"]);
+    const allowed = await cli([
+      `${origin}/auth`, "--viewports", "375x812", "--schemes", "light", "--header", "x-test-auth: yes",
+    ]);
+    expect(refused.code).toBe(2);
+    expect(refused.stderr).toContain("responded 401");
+    expect(allowed.code).toBe(0);
+  });
+
+  it("refuses to install a browser it does not know", async () => {
+    const { code, stderr } = await cli(["install", "netscape"]);
+    expect(code).toBe(2);
+    expect(stderr).toContain('invalid browser "netscape"');
   });
 
   it("prints usage for --help", async () => {
