@@ -19,7 +19,7 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: yarn
       - run: yarn install --frozen-lockfile
-      - run: yarn playwright install --with-deps chromium
+      - run: yarn playwright install --with-deps chromium firefox
       - run: yarn typecheck
       - run: yarn test
       # What gets published: pack it, install the tarball somewhere empty and run it.
@@ -30,7 +30,8 @@ jobs:
           python3 -m http.server 8123 --bind 127.0.0.1 --directory docs/demo &
           mkdir "$RUNNER_TEMP/smoke" && cd "$RUNNER_TEMP/smoke"
           echo '{ "private": true }' > package.json
-          yarn add "$RUNNER_TEMP/ui-assert.tgz"
+          # Its own cache folder: the restored yarn cache can hold an older build of this same version.
+          yarn add --cache-folder "$RUNNER_TEMP/yarn-cache" "$RUNNER_TEMP/ui-assert.tgz"
           yarn ui-assert --help
           yarn ui-assert install chromium
           curl --silent --retry 10 --retry-connrefused --output /dev/null http://127.0.0.1:8123/fixed.html
